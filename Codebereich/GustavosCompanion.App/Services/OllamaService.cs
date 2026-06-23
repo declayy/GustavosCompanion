@@ -1,0 +1,398 @@
+using GustavosCompanion.App.Models;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace GustavosCompanion.App.Services;
+
+// Minimal types for fast streaming deserialization
+file sealed class OllamaStreamChunk
+{
+    [JsonPropertyName("message")] public OllamaMsg? Message { get; set; }
+    [JsonPropertyName("done")]    public bool       Done    { get; set; }
+}
+file sealed class OllamaMsg
+{
+    [JsonPropertyName("content")] public string? Content { get; set; }
+}
+
+public sealed record AgentToolCall(string Name, JsonNode? Arguments);
+public sealed record AgentTurn(string Content, List<AgentToolCall> ToolCalls);
+
+public class OllamaService : IDisposable
+{
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(10) };
+    private string _host  = "http://localhost:11434";
+    private string _model = "dolphin3:8b";
+
+    private static readonly JsonSerializerOptions _jsonOpts = new()
+    {
+        PropertyNameCaseInsensitive = false,
+        DefaultIgnoreCondition      = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public void Configure(string host, string model)
+    {
+        _host  = host.TrimEnd('/');
+        _model = model;
+    }
+
+    public async Task<bool> IsAvailableAsync(CancellationToken ct = default)
+    {
+        try { return (await _http.GetAsync($"{_host}/api/tags", ct)).IsSuccessStatusCode; }
+        catch { return false; }
+    }
+
+    public async Task<List<string>> GetModelsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var resp = await _http.GetAsync($"{_host}/api/tags", ct);
+            if (!resp.IsSuccessStatusCode) return [];
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            if (!doc.RootElement.TryGetProperty("models", out var models)) return [];
+            var result = new List<string>();
+            foreach (var m in models.EnumerateArray())
+                if (m.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } name)
+                    result.Add(name);
+            return result;
+        }
+        catch { return []; }
+    }
+
+    // ── Friendly error factory ────────────────────────────────────────────────
+
+    private async Task<string> ReadErrorBodyAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        try { return await resp.Content.ReadAsStringAsync(ct); }
+        catch { return string.Empty; }
+    }
+
+    private static string FriendlyHttpError(HttpResponseMessage resp, string body, string model)
+    {
+        if (resp.StatusCode == HttpStatusCode.NotFound ||
+            (body.Contains("model") && body.Contains("not found")))
+            return $"Modell \"{model}\" nicht gefunden — führe 'ollama pull {model}' aus.";
+        if (resp.StatusCode == HttpStatusCode.InternalServerError && body.Contains("CUDA"))
+            return "Ollama-Fehler: GPU-Speicher voll — versuche ein kleineres Modell oder restart Ollama.";
+        return $"Ollama Fehler {(int)resp.StatusCode}: {body[..Math.Min(200, body.Length)]}";
+    }
+
+    // ── Regular streaming chat (no tools) ─────────────────────────────────────
+
+    public async IAsyncEnumerable<string> StreamChatAsync(
+        IEnumerable<ChatMessage> history,
+        CompanionSettings settings,
+        string? systemPromptOverride = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var messages = BuildMessages(systemPromptOverride ?? settings.SystemPrompt, history);
+        var payload  = new { model = _model, messages, stream = true,
+                             options = new { temperature    = settings.Temperature,
+                                             repeat_penalty = 1.1,
+                                             top_p          = 0.9,
+                                             top_k          = 50,
+                                             min_p          = 0.05,
+                                             num_ctx        = settings.MaxContextTokens } };
+
+        var body = new StringContent(JsonSerializer.Serialize(payload, _jsonOpts), Encoding.UTF8, "application/json");
+        using var request  = new HttpRequestMessage(HttpMethod.Post, $"{_host}/api/chat") { Content = body };
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errBody = await ReadErrorBodyAsync(response, ct);
+            throw new InvalidOperationException(FriendlyHttpError(response, errBody, _model));
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+
+        while (!ct.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line == null) break;
+            if (string.IsNullOrEmpty(line)) continue;
+            string token;
+            try
+            {
+                var chunk = JsonSerializer.Deserialize<OllamaStreamChunk>(line, _jsonOpts);
+                token = chunk?.Message?.Content ?? string.Empty;
+            }
+            catch { continue; }
+            if (!string.IsNullOrEmpty(token)) yield return token;
+        }
+    }
+
+    // ── Agent turn: one non-streaming call with tool support ──────────────────
+
+    public async Task<AgentTurn> RunAgentTurnAsync(
+        string systemPrompt,
+        List<JsonNode> apiHistory,
+        CompanionSettings settings,
+        JsonArray? tools = null,
+        CancellationToken ct = default)
+    {
+        var messages = new JsonArray();
+        if (!string.IsNullOrWhiteSpace(systemPrompt))
+            messages.Add(new JsonObject { ["role"] = "system", ["content"] = systemPrompt });
+        foreach (var m in apiHistory)
+            messages.Add(m.DeepClone());
+
+        var payload = new JsonObject
+        {
+            ["model"]   = _model,
+            ["messages"] = messages,
+            ["tools"]   = tools ?? FileSystemTools.GetDefinitionsStatic(),
+            ["stream"]  = false,
+            ["options"] = new JsonObject
+            {
+                ["temperature"]    = settings.Temperature,
+                ["repeat_penalty"] = 1.1,
+                ["top_p"]          = 0.9,
+                ["top_k"]          = 50,
+                ["min_p"]          = 0.05,
+                ["num_ctx"]        = settings.MaxContextTokens
+            }
+        };
+
+        var body = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        using var request  = new HttpRequestMessage(HttpMethod.Post, $"{_host}/api/chat") { Content = body };
+        using var response = await _http.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+
+        await using var respStream = await response.Content.ReadAsStreamAsync(ct);
+        using var doc = await JsonDocument.ParseAsync(respStream, cancellationToken: ct);
+        var msg = doc.RootElement.GetProperty("message");
+
+        var content   = msg.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+        var toolCalls = new List<AgentToolCall>();
+
+        if (msg.TryGetProperty("tool_calls", out var tcs))
+        {
+            foreach (var tc in tcs.EnumerateArray())
+            {
+                var fn   = tc.GetProperty("function");
+                var name = fn.GetProperty("name").GetString() ?? "";
+                // arguments may arrive as object or as a JSON string
+                JsonNode? argsNode = null;
+                if (fn.TryGetProperty("arguments", out var argsEl))
+                {
+                    argsNode = argsEl.ValueKind == JsonValueKind.String
+                        ? JsonNode.Parse(argsEl.GetString()!)
+                        : JsonNode.Parse(argsEl.GetRawText());
+                }
+                toolCalls.Add(new AgentToolCall(name, argsNode));
+            }
+        }
+
+        return new AgentTurn(content, toolCalls);
+    }
+
+    // ── Single non-streaming generation (used by memory extraction) ──────────
+
+    public async Task<string> GenerateAsync(
+        string prompt,
+        CompanionSettings settings,
+        CancellationToken ct = default)
+    {
+        var payload = new
+        {
+            model    = _model,
+            messages = new[] { new { role = "user", content = prompt } },
+            stream   = false,
+            options  = new { temperature = 0.2 }   // low temp for fact extraction
+        };
+        var body = new StringContent(JsonSerializer.Serialize(payload, _jsonOpts), Encoding.UTF8, "application/json");
+        using var request  = new HttpRequestMessage(HttpMethod.Post, $"{_host}/api/chat") { Content = body };
+        using var response = await _http.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode) return string.Empty;
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+        return doc.RootElement
+            .GetProperty("message")
+            .TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+    }
+
+    // ── Vision: describe an image using a multimodal Ollama model ────────────
+
+    /// Sends a local image to Ollama as base64 and streams the description.
+    /// Uses the current model if it supports vision (llava, bakllava, minicpm-v, etc.),
+    /// or falls back to the specified visionModel if provided.
+    public async IAsyncEnumerable<string> StreamDescribeImageAsync(
+        string imagePath,
+        string userQuestion,
+        CompanionSettings settings,
+        string? visionModelOverride = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var modelToUse = visionModelOverride ?? _model;
+        var imageBytes = await System.IO.File.ReadAllBytesAsync(imagePath, ct);
+        var base64     = Convert.ToBase64String(imageBytes);
+
+        // Ollama multimodal: images go in the message's "images" array
+        var payload = new
+        {
+            model    = modelToUse,
+            messages = new[]
+            {
+                new {
+                    role    = "user",
+                    content = string.IsNullOrWhiteSpace(userQuestion)
+                        ? "Beschreibe dieses Bild detailliert und lebendig auf Deutsch."
+                        : userQuestion,
+                    images  = new[] { base64 }
+                }
+            },
+            stream  = true,
+            options = new { temperature = settings.Temperature, num_ctx = settings.MaxContextTokens }
+        };
+
+        var body = new StringContent(JsonSerializer.Serialize(payload, _jsonOpts), Encoding.UTF8, "application/json");
+        using var request  = new HttpRequestMessage(HttpMethod.Post, $"{_host}/api/chat") { Content = body };
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var err = await ReadErrorBodyAsync(response, ct);
+            yield return $"⚠ Vision-Fehler: {FriendlyHttpError(response, err, modelToUse)}";
+            yield break;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        while (!ct.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line == null) break;
+            if (string.IsNullOrEmpty(line)) continue;
+            string token;
+            try
+            {
+                var chunk = JsonSerializer.Deserialize<OllamaStreamChunk>(line, _jsonOpts);
+                token = chunk?.Message?.Content ?? string.Empty;
+            }
+            catch { continue; }
+            if (!string.IsNullOrEmpty(token)) yield return token;
+        }
+    }
+
+    // ── Agent final-answer streaming ──────────────────────────────────────────
+
+    /// Like StreamChatAsync but takes the raw JSON API history (for agent mode).
+    public async IAsyncEnumerable<string> StreamAgentChatAsync(
+        string systemPrompt,
+        List<JsonNode> apiHistory,
+        CompanionSettings settings,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var messages = new JsonArray();
+        if (!string.IsNullOrWhiteSpace(systemPrompt))
+            messages.Add(new JsonObject { ["role"] = "system", ["content"] = systemPrompt });
+        foreach (var m in apiHistory)
+            messages.Add(m.DeepClone());
+
+        var payload = new JsonObject
+        {
+            ["model"]    = _model,
+            ["messages"] = messages,
+            ["stream"]   = true,
+            ["options"]  = new JsonObject
+            {
+                ["temperature"]    = settings.Temperature,
+                ["repeat_penalty"] = 1.1,
+                ["top_p"]          = 0.9,
+                ["num_ctx"]        = settings.MaxContextTokens
+            }
+        };
+
+        var body = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        using var request  = new HttpRequestMessage(HttpMethod.Post, $"{_host}/api/chat") { Content = body };
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errBody = await ReadErrorBodyAsync(response, ct);
+            throw new InvalidOperationException(FriendlyHttpError(response, errBody, _model));
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        while (!ct.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line == null) break;
+            if (string.IsNullOrEmpty(line)) continue;
+            string token;
+            try
+            {
+                var chunk = JsonSerializer.Deserialize<OllamaStreamChunk>(line, _jsonOpts);
+                token = chunk?.Message?.Content ?? string.Empty;
+            }
+            catch { continue; }
+            if (!string.IsNullOrEmpty(token)) yield return token;
+        }
+    }
+
+    // ── Context summarization ─────────────────────────────────────────────────
+
+    /// Summarizes a slice of the API history into a single paragraph.
+    /// Returns empty string on failure (caller can silently skip compression).
+    public async Task<string> SummarizeAsync(
+        IEnumerable<JsonNode> messages,
+        CompanionSettings settings,
+        CancellationToken ct = default)
+    {
+        var summarizePayload = new JsonArray();
+        foreach (var m in messages)
+            summarizePayload.Add(m.DeepClone());
+        summarizePayload.Add(new JsonObject
+        {
+            ["role"]    = "user",
+            ["content"] = "Fasse die obige Unterhaltung in 5–8 Sätzen zusammen. Nur die Zusammenfassung, kein anderer Text."
+        });
+
+        var payload = new JsonObject
+        {
+            ["model"]    = _model,
+            ["messages"] = summarizePayload,
+            ["stream"]   = false,
+            ["options"]  = new JsonObject
+            {
+                ["temperature"] = 0.3,
+                ["num_ctx"]     = settings.MaxContextTokens
+            }
+        };
+
+        try
+        {
+            var body = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+            using var request  = new HttpRequestMessage(HttpMethod.Post, $"{_host}/api/chat") { Content = body };
+            using var response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode) return string.Empty;
+
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            return doc.RootElement
+                .GetProperty("message")
+                .TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+        }
+        catch { return string.Empty; }
+    }
+
+    // ── Helper ────────────────────────────────────────────────────────────────
+
+    private static List<object> BuildMessages(string systemPrompt, IEnumerable<ChatMessage> history)
+    {
+        var msgs = new List<object>();
+        if (!string.IsNullOrWhiteSpace(systemPrompt))
+            msgs.Add(new { role = "system", content = systemPrompt });
+        foreach (var m in history.Where(m => m.IsUser || m.IsAssistant))
+            msgs.Add(new { role = m.Role, content = m.Content });
+        return msgs;
+    }
+
+    public void Dispose() => _http.Dispose();
+}

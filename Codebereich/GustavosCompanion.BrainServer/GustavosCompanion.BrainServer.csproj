@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>GustavosCompanion.BrainServer</RootNamespace>
+    <AssemblyName>GustavosBrainServer</AssemblyName>
+    <NoWarn>$(NoWarn);NU1903</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.6" />
+  </ItemGroup>
+
+  <!-- Reuse the engine-independent brain pieces from the App (shared source, no duplication). -->
+  <ItemGroup>
+    <Compile Include="..\GustavosCompanion.App\Services\BrainService.cs"     Link="Brain\BrainService.cs" />
+    <Compile Include="..\GustavosCompanion.App\Services\EmbeddingService.cs" Link="Brain\EmbeddingService.cs" />
+  </ItemGroup>
+
+</Project>

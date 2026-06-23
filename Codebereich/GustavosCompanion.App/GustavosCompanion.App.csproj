@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <Version>1.0.0</Version>
+    <AssemblyName>GustavosCompanion</AssemblyName>
+    <RootNamespace>GustavosCompanion.App</RootNamespace>
+    <TieredCompilation>true</TieredCompilation>
+    <TieredPGO>true</TieredPGO>
+    <!-- NU1903 = SQLitePCLRaw bundled SQLite advisory; low risk on local desktop app -->
+    <NoWarn>$(NoWarn);NU1903</NoWarn>
+
+    <!-- Single-file publish -->
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MaterialDesignThemes" Version="5.3.2" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.6" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2849.39" />
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.11" />
+    <PackageReference Include="System.Speech" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Native auth core — embedded so it can't be swapped for a stub -->
+    <EmbeddedResource Include="..\native\gc_auth.dll"
+                      LogicalName="gc_auth.dll"
+                      Condition="Exists('..\native\gc_auth.dll')"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\companion_viewer.html" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Unity 3D companion — built separately via Unity Editor (Gustavos → Build Companion) -->
+    <Content Include="UnityPlayer\**" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true">
+      <Link>UnityPlayer\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </Content>
+  </ItemGroup>
+
+</Project>

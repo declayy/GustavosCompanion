@@ -1,0 +1,162 @@
+<Window x:Class="GustavosCompanion.App.Views.LicenseWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GustavosCompanion — Lizenz"
+        Width="480" Height="520"
+        MinWidth="400" MinHeight="440"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        AllowsTransparency="True"
+        Background="Transparent"
+        WindowStartupLocation="CenterScreen">
+
+    <Border Background="#0A0A0F" CornerRadius="14"
+            BorderBrush="#1E1E2E" BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect Color="#000000" BlurRadius="40" Opacity="0.7" ShadowDepth="0"/>
+        </Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="44"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- Title bar -->
+            <Border Grid.Row="0" CornerRadius="14,14,0,0"
+                    Background="#0D0D1A"
+                    MouseLeftButtonDown="TitleBar_MouseDown">
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,1" EndPoint="1,1">
+                        <GradientStop Color="#7C3AED" Offset="0"/>
+                        <GradientStop Color="#06B6D4" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <Border.BorderThickness>0,0,0,1</Border.BorderThickness>
+                <DockPanel Margin="16,0">
+                    <Button DockPanel.Dock="Right"
+                            Click="Close_Click"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Foreground="#9B99C4"
+                            FontSize="13"
+                            Padding="8,0"
+                            Cursor="Hand"
+                            Content="✕"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="✦" FontSize="16" Foreground="#A78BFA" Margin="0,0,8,0"/>
+                        <TextBlock FontSize="13" FontWeight="SemiBold">
+                            <Run Text="Gustavos" Foreground="#F1F0FF"/>
+                            <Run Text="Companion" Foreground="#A78BFA"/>
+                        </TextBlock>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Content -->
+            <StackPanel Grid.Row="1" Margin="40,30,40,30" VerticalAlignment="Center">
+
+                <!-- Icon -->
+                <TextBlock Text="✦" FontSize="48" Foreground="#7C3AED"
+                           HorizontalAlignment="Center" Margin="0,0,0,8"/>
+
+                <!-- Headline -->
+                <TextBlock Text="Lizenz aktivieren"
+                           FontSize="22" FontWeight="Bold"
+                           Foreground="#F1F0FF"
+                           HorizontalAlignment="Center"
+                           Margin="0,0,0,6"/>
+
+                <TextBlock Text="Bitte gib deinen Lizenz-Key ein um fortzufahren."
+                           FontSize="12.5" Foreground="#6B6A8A"
+                           HorizontalAlignment="Center"
+                           TextAlignment="Center"
+                           TextWrapping="Wrap"
+                           Margin="0,0,0,28"/>
+
+                <!-- Key input -->
+                <Border Background="#0D0D1A" BorderBrush="#2A2750" BorderThickness="1"
+                        CornerRadius="8" Margin="0,0,0,12">
+                    <TextBox x:Name="KeyBox"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             Foreground="#E0DEFF"
+                             CaretBrush="#A78BFA"
+                             FontSize="13.5"
+                             FontFamily="Consolas"
+                             Padding="14,12"
+                             MaxLength="64"
+                             VerticalContentAlignment="Center"/>
+                </Border>
+
+                <!-- HWID display -->
+                <StackPanel x:Name="HwidPanel" Orientation="Horizontal"
+                            HorizontalAlignment="Center" Margin="0,0,0,20">
+                    <TextBlock Text="HWID: " FontSize="10.5" Foreground="#3D3A6B"/>
+                    <TextBlock x:Name="HwidText" FontSize="10.5" Foreground="#4A4870"
+                               FontFamily="Consolas"/>
+                </StackPanel>
+
+                <!-- Error message -->
+                <Border x:Name="ErrorBorder" Background="#1A0A0A" BorderBrush="#5C1A1A"
+                        BorderThickness="1" CornerRadius="6" Padding="12,8"
+                        Margin="0,0,0,12" Visibility="Collapsed">
+                    <TextBlock x:Name="ErrorText" Foreground="#FF6B6B"
+                               FontSize="12" TextWrapping="Wrap"
+                               HorizontalAlignment="Center" TextAlignment="Center"/>
+                </Border>
+
+                <!-- Loading indicator -->
+                <StackPanel x:Name="LoadingPanel" Orientation="Horizontal"
+                            HorizontalAlignment="Center" Margin="0,0,0,12"
+                            Visibility="Collapsed">
+                    <TextBlock Text="●" FontSize="8" Foreground="#A78BFA" Margin="0,0,4,0">
+                        <TextBlock.Triggers>
+                            <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                                <BeginStoryboard>
+                                    <Storyboard RepeatBehavior="Forever">
+                                        <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                                         From="1" To="0.1" Duration="0:0:0.5"
+                                                         AutoReverse="True" BeginTime="0:0:0"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                        </TextBlock.Triggers>
+                    </TextBlock>
+                    <TextBlock Text="Validiere Lizenz…" FontSize="12" Foreground="#6B6A8A"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <!-- Activate button -->
+                <Button x:Name="ActivateBtn"
+                        Click="Activate_Click"
+                        Background="#7C3AED" Foreground="White"
+                        FontSize="13.5" FontWeight="SemiBold"
+                        Padding="20,12"
+                        BorderThickness="0"
+                        Cursor="Hand"
+                        HorizontalAlignment="Stretch">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="{TemplateBinding Background}"
+                                    CornerRadius="8"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="#6D28D9"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Background" Value="#3D2070"/>
+                                    <Setter Property="Foreground" Value="#6B6A8A"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <TextBlock Text="Lizenz aktivieren" HorizontalAlignment="Center"/>
+                </Button>
+
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

@@ -1,0 +1,227 @@
+<Window x:Class="GustavosCompanion.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:GustavosCompanion.App.Views"
+        xmlns:controls="clr-namespace:GustavosCompanion.App.Controls"
+        xmlns:converters="clr-namespace:GustavosCompanion.App.Converters"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="GustavosCompanion"
+        Width="1200" Height="760"
+        MinWidth="900" MinHeight="580"
+        WindowStyle="None"
+        ResizeMode="CanResizeWithGrip"
+        AllowsTransparency="False"
+        Background="#0A0A0F"
+        Topmost="{Binding IsAlwaysOnTop}"
+        Opacity="{Binding WindowOpacity}"
+        WindowStartupLocation="CenterScreen">
+
+    <Window.TaskbarItemInfo>
+        <shell:TaskbarItemInfo
+            ProgressState="{Binding IsGenerating, Converter={StaticResource BoolToTaskbarProgress}}"/>
+    </Window.TaskbarItemInfo>
+
+    <Window.InputBindings>
+        <!-- Esc = cancel streaming generation -->
+        <KeyBinding Key="Escape" Command="{Binding CancelGenerationCommand}"/>
+        <!-- Ctrl+K = clear chat -->
+        <KeyBinding Modifiers="Ctrl" Key="K" Command="{Binding ClearChatCommand}"/>
+        <!-- Ctrl+R = regenerate last response -->
+        <KeyBinding Modifiers="Ctrl" Key="R" Command="{Binding RegenerateResponseCommand}"/>
+        <!-- Ctrl+Shift+E = export chat to markdown -->
+        <KeyBinding Modifiers="Ctrl+Shift" Key="E" Command="{Binding ExportChatCommand}"/>
+        <!-- Ctrl+M = toggle microphone -->
+        <KeyBinding Modifiers="Ctrl" Key="M" Command="{Binding ToggleMicrophoneCommand}"/>
+        <!-- Ctrl+F = toggle chat search -->
+        <KeyBinding Modifiers="Ctrl" Key="F" Command="{Binding ToggleSearchCommand}"/>
+        <!-- Ctrl+T = always on top toggle -->
+        <KeyBinding Modifiers="Ctrl" Key="T" Command="{Binding ToggleAlwaysOnTopCommand}"/>
+        <!-- Ctrl+] / Ctrl+[ = opacity up / down -->
+        <KeyBinding Modifiers="Ctrl" Key="OemCloseBrackets" Command="{Binding IncreaseOpacityCommand}"/>
+        <KeyBinding Modifiers="Ctrl" Key="OemOpenBrackets"  Command="{Binding DecreaseOpacityCommand}"/>
+        <!-- Ctrl+Alt+Shift+A = hidden admin panel -->
+        <KeyBinding Modifiers="Ctrl+Alt+Shift" Key="A" Command="{Binding OpenAdminCommand}"/>
+    </Window.InputBindings>
+
+    <Window.Resources>
+        <converters:BoolToVisibilityConverter       x:Key="BoolToVis"/>
+        <converters:InverseBoolToVisibilityConverter x:Key="InvBoolToVis"/>
+        <converters:BoolToTaskbarProgressConverter  x:Key="BoolToTaskbarProgress"/>
+
+        <!-- Nav-tab button style — highlights active state -->
+        <Style x:Key="NavTabStyle" TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+            <Setter Property="Width" Value="Auto"/>
+            <Setter Property="Padding" Value="16,6"/>
+        </Style>
+    </Window.Resources>
+
+    <Border Background="#0A0A0F" CornerRadius="0"
+            BorderBrush="#1E1E2E" BorderThickness="1">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- ═══ TITLE BAR ═══ -->
+            <Border Grid.Row="0"
+                    Background="#0D0D1A"
+                    CornerRadius="12,12,0,0"
+                    MouseLeftButtonDown="TitleBar_MouseDown">
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,1" EndPoint="1,1">
+                        <GradientStop Color="#7C3AED" Offset="0"/>
+                        <GradientStop Color="#06B6D4" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <Border.BorderThickness>0,0,0,1</Border.BorderThickness>
+
+                <Grid Margin="16,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Logo -->
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="✦" FontSize="18" Foreground="#A78BFA" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <TextBlock VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold">
+                            <Run Text="Gustavos" Foreground="#F1F0FF"/>
+                            <Run Text="Companion" Foreground="#A78BFA"/>
+                        </TextBlock>
+                        <!-- Always-on-top pin indicator -->
+                        <TextBlock Text=" 📌"
+                                   FontSize="11" VerticalAlignment="Center"
+                                   Visibility="{Binding IsAlwaysOnTop, Converter={StaticResource BoolToVis}}"
+                                   ToolTip="Immer im Vordergrund (Ctrl+T zum Deaktivieren)"/>
+                    </StackPanel>
+
+                    <!-- Nav tabs -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+
+                        <!-- Chat -->
+                        <Button x:Name="BtnNavChat" Click="NavChat_Click">
+                            <Button.Style>
+                                <Style BasedOn="{StaticResource NavTabStyle}" TargetType="Button">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsOnChatTab}" Value="True">
+                                            <Setter Property="Foreground" Value="#A78BFA"/>
+                                            <Setter Property="BorderBrush" Value="#7C3AED"/>
+                                            <Setter Property="BorderThickness" Value="0,0,0,2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="💬 " FontSize="13" VerticalAlignment="Center"/>
+                                <TextBlock Text="Chat" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Character Editor -->
+                        <Button x:Name="BtnNavChar" Click="NavCharacter_Click" Margin="4,0,0,0">
+                            <Button.Style>
+                                <Style BasedOn="{StaticResource NavTabStyle}" TargetType="Button">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowCharacterEditor}" Value="True">
+                                            <Setter Property="Foreground" Value="#A78BFA"/>
+                                            <Setter Property="BorderBrush" Value="#7C3AED"/>
+                                            <Setter Property="BorderThickness" Value="0,0,0,2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="🎭 " FontSize="13" VerticalAlignment="Center"/>
+                                <TextBlock Text="Charakter" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Gallery -->
+                        <Button x:Name="BtnNavGallery" Click="NavGallery_Click" Margin="4,0,0,0">
+                            <Button.Style>
+                                <Style BasedOn="{StaticResource NavTabStyle}" TargetType="Button">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowGallery}" Value="True">
+                                            <Setter Property="Foreground" Value="#A78BFA"/>
+                                            <Setter Property="BorderBrush" Value="#7C3AED"/>
+                                            <Setter Property="BorderThickness" Value="0,0,0,2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="🖼️ " FontSize="13" VerticalAlignment="Center"/>
+                                <TextBlock Text="Galerie" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Settings -->
+                        <Button x:Name="BtnNavSettings" Click="NavSettings_Click" Margin="4,0,0,0">
+                            <Button.Style>
+                                <Style BasedOn="{StaticResource NavTabStyle}" TargetType="Button">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowSettings}" Value="True">
+                                            <Setter Property="Foreground" Value="#A78BFA"/>
+                                            <Setter Property="BorderBrush" Value="#7C3AED"/>
+                                            <Setter Property="BorderThickness" Value="0,0,0,2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="⚙ " FontSize="13" VerticalAlignment="Center"/>
+                                <TextBlock Text="Einstellungen" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Clear chat -->
+                        <Button Style="{StaticResource IconButtonStyle}"
+                                Width="Auto" Padding="10,6"
+                                Margin="8,0,0,0"
+                                Command="{Binding ClearChatCommand}"
+                                ToolTip="Chat leeren">
+                            <TextBlock FontSize="13">🗑</TextBlock>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Window controls -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{StaticResource IconButtonStyle}" Click="Minimize_Click" ToolTip="Minimieren">
+                            <TextBlock Text="─" FontSize="14" Foreground="#9B99C4"/>
+                        </Button>
+                        <Button Style="{StaticResource IconButtonStyle}" Click="Maximize_Click" Margin="4,0" ToolTip="Maximieren">
+                            <TextBlock Text="□" FontSize="13" Foreground="#9B99C4"/>
+                        </Button>
+                        <Button Style="{StaticResource IconButtonStyle}" Click="Close_Click" ToolTip="Schließen">
+                            <TextBlock Text="✕" FontSize="13" Foreground="#9B99C4"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ═══ CONTENT ═══ -->
+            <Grid Grid.Row="1">
+                <!-- Chat view (visible when neither Settings nor Gallery is active) -->
+                <views:ChatView x:Name="ChatViewControl"
+                                DataContext="{Binding}"
+                                Visibility="{Binding IsOnChatTab, Converter={StaticResource BoolToVis}}"/>
+
+                <!-- Settings view -->
+                <views:SettingsView x:Name="SettingsViewControl"
+                                    DataContext="{Binding}"
+                                    Visibility="{Binding ShowSettings, Converter={StaticResource BoolToVis}}"/>
+
+                <!-- Gallery view -->
+                <views:GalleryView x:Name="GalleryViewControl"
+                                   Visibility="{Binding ShowGallery, Converter={StaticResource BoolToVis}}"/>
+
+                <!-- Character Editor (full-screen, on top) -->
+                <controls:CharacterEditor3D x:Name="CharacterEditorControl"
+                                            Visibility="{Binding ShowCharacterEditor, Converter={StaticResource BoolToVis}}"/>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

@@ -1,0 +1,259 @@
+<Window x:Class="GustavosCompanion.App.Views.AdminWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GustavosCompanion — Admin"
+        Width="1200" Height="760"
+        MinWidth="860" MinHeight="520"
+        WindowStyle="None"
+        ResizeMode="CanResizeWithGrip"
+        AllowsTransparency="True"
+        Background="Transparent"
+        WindowStartupLocation="CenterScreen">
+
+    <Window.Resources>
+        <Style x:Key="AdminCell" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#E0DEFF"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="4,2"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="SideBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="#A78BFA"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}"
+                                CornerRadius="4">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="#1A1A30"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SessionItem" TargetType="Border">
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderBrush" Value="#1E1E2E"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        </Style>
+    </Window.Resources>
+
+    <Border Background="#0A0A0F" CornerRadius="12"
+            BorderBrush="#1E1E2E" BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect Color="#000000" BlurRadius="40" Opacity="0.7" ShadowDepth="0"/>
+        </Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="46"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- ═══ Title Bar ═══ -->
+            <Border Grid.Row="0" Background="#0D0D1A" CornerRadius="12,12,0,0"
+                    MouseLeftButtonDown="TitleBar_MouseDown">
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,1" EndPoint="1,1">
+                        <GradientStop Color="#7C3AED" Offset="0"/>
+                        <GradientStop Color="#EF4444" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <Border.BorderThickness>0,0,0,1</Border.BorderThickness>
+                <Grid Margin="16,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="🛡 " FontSize="16" Foreground="#EF4444" VerticalAlignment="Center"/>
+                        <TextBlock VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold">
+                            <Run Text="Admin Panel" Foreground="#F1F0FF"/>
+                            <Run Text=" — Zugang eingeschränkt" Foreground="#6B7280" FontSize="11"/>
+                        </TextBlock>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Content="🔄 Refresh" Click="Refresh_Click"
+                                Background="#1A1A2E" Foreground="#A78BFA"
+                                BorderBrush="#3D3D5C" BorderThickness="1"
+                                Padding="10,4" Margin="0,0,8,0" Cursor="Hand"/>
+                        <Button Content="💾 CSV" Click="Export_Click"
+                                Background="#1A1A2E" Foreground="#6EE7B7"
+                                BorderBrush="#3D3D5C" BorderThickness="1"
+                                Padding="10,4" Margin="0,0,8,0" Cursor="Hand"/>
+                        <Button Content="🗑 User löschen" Click="DeleteUser_Click"
+                                Background="#1A1A2E" Foreground="#EF4444"
+                                BorderBrush="#3D3D5C" BorderThickness="1"
+                                Padding="10,4" Margin="0,0,8,0" Cursor="Hand"/>
+                        <Button Content="✕" Click="Close_Click"
+                                Background="Transparent" Foreground="#9B99C4"
+                                BorderThickness="0" FontSize="15" Cursor="Hand"
+                                Width="30" Height="30"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ═══ Stats Banner ═══ -->
+            <Border Grid.Row="1" Background="#0D0D1A" Padding="16,6"
+                    BorderBrush="#1E1E2E" BorderThickness="0,0,0,1">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="GlobalStatsLabel"
+                               Foreground="#6B7280" FontSize="11"/>
+                </StackPanel>
+            </Border>
+
+            <!-- ═══ Main Content ═══ -->
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                    <!-- Users -->
+                    <ColumnDefinition Width="260" MinWidth="180"/>
+                    <ColumnDefinition Width="4"/>
+                    <!-- Sessions -->
+                    <ColumnDefinition Width="220" MinWidth="150"/>
+                    <ColumnDefinition Width="4"/>
+                    <!-- Chat log -->
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- ── COL 0: User List ── -->
+                <Grid Grid.Column="0" Background="#0D0D1A">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Background="#111125" Padding="10,7"
+                            BorderBrush="#1E1E2E" BorderThickness="0,0,0,1">
+                        <StackPanel>
+                            <TextBlock Text="BENUTZER" Foreground="#7C3AED"
+                                       FontSize="10" FontWeight="Bold"/>
+                            <TextBlock x:Name="UserCountLabel" Foreground="#6B7280"
+                                       FontSize="10" Margin="0,1,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="UserListPanel"/>
+                    </ScrollViewer>
+
+                    <Border Grid.Row="2" Background="#111125" Padding="8,5"
+                            BorderBrush="#1E1E2E" BorderThickness="0,1,0,0">
+                        <TextBlock x:Name="DbPathLabel" Foreground="#3D3D5C"
+                                   FontSize="9" TextWrapping="Wrap" FontFamily="Consolas"/>
+                    </Border>
+                </Grid>
+
+                <GridSplitter Grid.Column="1" Width="4" Background="#1E1E2E"
+                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+
+                <!-- ── COL 2: Session List ── -->
+                <Grid Grid.Column="2" Background="#0A0A14">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Background="#111125" Padding="10,7"
+                            BorderBrush="#1E1E2E" BorderThickness="0,0,0,1">
+                        <TextBlock Text="SESSIONS" Foreground="#06B6D4"
+                                   FontSize="10" FontWeight="Bold"/>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="SessionListPanel">
+                            <TextBlock Text="← Benutzer wählen"
+                                       Foreground="#3D3D5C" FontSize="11"
+                                       Margin="10,12"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+
+                <GridSplitter Grid.Column="3" Width="4" Background="#1E1E2E"
+                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+
+                <!-- ── COL 4: Chat Log ── -->
+                <Grid Grid.Column="4" Background="#0A0A0F">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Header -->
+                    <Border Grid.Row="0" Background="#111125" Padding="14,8"
+                            BorderBrush="#1E1E2E" BorderThickness="0,0,0,1">
+                        <StackPanel>
+                            <TextBlock x:Name="ChatHeaderLabel"
+                                       Text="← Benutzer &amp; Session auswählen"
+                                       Foreground="#6B7280" FontSize="13"/>
+                            <TextBlock x:Name="ChatStatsLabel"
+                                       Foreground="#4B5563" FontSize="11" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Search bar -->
+                    <Border Grid.Row="1" Background="#0D0D1A" Padding="10,6"
+                            BorderBrush="#1E1E2E" BorderThickness="0,0,0,1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="SearchBox"
+                                     Grid.Column="0"
+                                     Background="#111125"
+                                     Foreground="#E0DEFF"
+                                     BorderBrush="#3D3D5C"
+                                     BorderThickness="1"
+                                     Padding="8,4"
+                                     FontSize="12"
+                                     CaretBrush="#A78BFA"
+                                     TextChanged="SearchBox_TextChanged">
+                                <TextBox.Resources>
+                                    <Style TargetType="Border">
+                                        <Setter Property="CornerRadius" Value="4"/>
+                                    </Style>
+                                </TextBox.Resources>
+                            </TextBox>
+                            <TextBlock Text="🔍 Suchen…" IsHitTestVisible="False"
+                                       Grid.Column="0"
+                                       Foreground="#3D3D5C" FontSize="12"
+                                       Margin="10,5,0,0" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <Button Grid.Column="1" Content="✕" Click="ClearSearch_Click"
+                                    Background="Transparent" Foreground="#6B7280"
+                                    BorderThickness="0" FontSize="13" Padding="8,4"
+                                    Cursor="Hand"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- Messages -->
+                    <ScrollViewer Grid.Row="2" x:Name="ChatScroller"
+                                  VerticalScrollBarVisibility="Auto"
+                                  Padding="10,6">
+                        <StackPanel x:Name="ChatLogPanel"/>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

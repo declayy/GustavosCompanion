@@ -1,0 +1,23 @@
+{
+    "name": "GustavosCompanion",
+    "rootNamespace": "",
+    "references": [
+        "UniGLTF",
+        "UniGLTF.Utils",
+        "UniHumanoid",
+        "VRM",
+        "VRM10",
+        "VrmLib"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [
+        "Newtonsoft.Json.dll"
+    ],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

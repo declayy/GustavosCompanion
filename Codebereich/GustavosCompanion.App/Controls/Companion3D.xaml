@@ -1,0 +1,238 @@
+<UserControl x:Class="GustavosCompanion.App.Controls.Companion3D"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:GustavosCompanion.App.Controls">
+
+    <Grid Background="#0A0A10">
+        <Grid.RowDefinitions>
+            <!-- Unity renderer fills the top portion -->
+            <RowDefinition Height="*"/>
+            <!-- Quick pose strip -->
+            <RowDefinition Height="50"/>
+            <!-- Quick scene strip (auto-height, collapses when no scenes) -->
+            <RowDefinition Height="Auto"/>
+            <!-- Status bar sits below (no Win32 airspace conflict) -->
+            <RowDefinition Height="40"/>
+        </Grid.RowDefinitions>
+
+        <!-- Win32 container — Unity is parented here via SetParent -->
+        <controls:UnityHwndHost x:Name="UnityHost" Grid.Row="0"/>
+
+        <!-- ── Quick pose strip ── -->
+        <Border Grid.Row="1"
+                Background="#08080F"
+                BorderBrush="#1E1E2E" BorderThickness="0,1,0,0">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Disabled">
+                <ScrollViewer.Resources>
+                    <!-- Thin horizontal scrollbar so it doesn't crowd the pose buttons -->
+                    <Style TargetType="ScrollBar">
+                        <Setter Property="Height" Value="6"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                    </Style>
+                </ScrollViewer.Resources>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Top"
+                            Margin="4,6,4,0">
+                    <!-- Basic -->
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="wave"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Winken">
+                        <TextBlock Text="👋" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="dance"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Tanzen">
+                        <TextBlock Text="💃" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="victory"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Siegespose">
+                        <TextBlock Text="✌" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="air_kiss"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Kusshand">
+                        <TextBlock Text="😘" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="heart_hands"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Herz-Hände">
+                        <TextBlock Text="🩷" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="idol_pose"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Idol-Pose">
+                        <TextBlock Text="🌟" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="lounging"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Räkeln">
+                        <TextBlock Text="😴" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="hip_sway"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Hüften schwenken">
+                        <TextBlock Text="🎵" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="idle"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Ruhig stehen">
+                        <TextBlock Text="🧘" FontSize="13"/>
+                    </Button>
+                    <!-- Separator -->
+                    <Border Width="1" Height="16" Background="#2A2A3E" Margin="4,0"/>
+                    <!-- Expressive / Sensual -->
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="lip_bite"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Lippe beißen">
+                        <TextBlock Text="💋" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="back_arch"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Rücken wölben">
+                        <TextBlock Text="🌙" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="beckoning"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Einladen">
+                        <TextBlock Text="🫴" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="seductive_lean"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Verführerisch anlehnen">
+                        <TextBlock Text="😏" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="over_shoulder"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Über die Schulter">
+                        <TextBlock Text="👀" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="slow_turn"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Langsam drehen">
+                        <TextBlock Text="🔄" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButtonStyle}" Tag="lie_down"
+                            Click="QuickPose_Click" Padding="5,2" ToolTip="Hinlegen">
+                        <TextBlock Text="🛌" FontSize="13"/>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Quick scene strip (Row 2 — only visible when saved scenes exist) -->
+        <Border Grid.Row="2"
+                Background="#06060E"
+                BorderBrush="#1A1A28" BorderThickness="0,1,0,0">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Visibility" Value="Visible"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding SceneSnapshotList.Count}" Value="0">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Disabled"
+                          MaxHeight="26">
+                <ItemsControl ItemsSource="{Binding SceneSnapshotList}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Margin="4,2"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Style="{StaticResource IconButtonStyle}"
+                                    Padding="6,2" Margin="0,0,3,0"
+                                    Command="{Binding DataContext.RestoreSceneSnapshotCommand,
+                                              RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip="{Binding Name}">
+                                <TextBlock FontSize="10" Foreground="#A78BFA">
+                                    <Run Text="⚡"/>
+                                    <Run Text="{Binding Name}"/>
+                                </TextBlock>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Status bar -->
+        <Border Grid.Row="3"
+                Background="#0D0D1A"
+                BorderBrush="#1E1E2E" BorderThickness="0,1,0,0">
+            <Grid Margin="12,0">
+                <StackPanel Orientation="Vertical" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="NameLabel"
+                                   Text="Yuki"
+                                   FontSize="12" FontWeight="SemiBold"
+                                   Foreground="#F1F0FF"/>
+                        <TextBlock x:Name="EmotionEmojiLabel"
+                                   Text=""
+                                   FontSize="11" Margin="4,0,0,0"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="StatusLabel"
+                                   Text="Lade Unity..."
+                                   FontSize="10" Foreground="#9B99C4"/>
+                        <!-- Ollama connection dot -->
+                        <Ellipse Width="6" Height="6" Margin="8,0,4,0" VerticalAlignment="Center">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="#EF4444"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                            <Setter Property="Fill" Value="#22C55E"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding StatusText}"
+                                   FontSize="9" Foreground="#6B6A8A"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Outfit quick-change + camera reset -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                            VerticalAlignment="Center">
+                    <!-- Outfit state badge -->
+                    <Button x:Name="OutfitBtn"
+                            Style="{StaticResource IconButtonStyle}"
+                            ToolTip="Outfit wechseln"
+                            Click="OutfitBtn_Click"
+                            Padding="5,2" Margin="0,0,4,0">
+                        <TextBlock x:Name="OutfitLabel" Text="👗" FontSize="12"/>
+                    </Button>
+                    <Popup x:Name="OutfitPopup" StaysOpen="False" PlacementTarget="{Binding ElementName=OutfitBtn}"
+                           Placement="Top">
+                        <Border Background="#1A1A2E" BorderBrush="#3D3D5C" BorderThickness="1" CornerRadius="6" Padding="6">
+                            <StackPanel>
+                                <Button Content="👗 Angezogen" Tag="clothed" Click="OutfitQuick_Click"
+                                        Background="Transparent" Foreground="#E0DEFF" BorderThickness="0"
+                                        HorizontalContentAlignment="Left" Padding="8,4" Cursor="Hand"/>
+                                <Button Content="👕 Casual" Tag="casual" Click="OutfitQuick_Click"
+                                        Background="Transparent" Foreground="#E0DEFF" BorderThickness="0"
+                                        HorizontalContentAlignment="Left" Padding="8,4" Cursor="Hand"/>
+                                <Button Content="👙 Bikini" Tag="bikini" Click="OutfitQuick_Click"
+                                        Background="Transparent" Foreground="#E0DEFF" BorderThickness="0"
+                                        HorizontalContentAlignment="Left" Padding="8,4" Cursor="Hand"/>
+                                <Button Content="🩲 Unterwäsche" Tag="underwear" Click="OutfitQuick_Click"
+                                        Background="Transparent" Foreground="#E0DEFF" BorderThickness="0"
+                                        HorizontalContentAlignment="Left" Padding="8,4" Cursor="Hand"/>
+                                <Button Content="🎀 Dessous" Tag="lingerie" Click="OutfitQuick_Click"
+                                        Background="Transparent" Foreground="#E0DEFF" BorderThickness="0"
+                                        HorizontalContentAlignment="Left" Padding="8,4" Cursor="Hand"/>
+                                <Button Content="🔴 Oben ohne" Tag="topless" Click="OutfitQuick_Click"
+                                        Background="Transparent" Foreground="#E0DEFF" BorderThickness="0"
+                                        HorizontalContentAlignment="Left" Padding="8,4" Cursor="Hand"/>
+                                <Button Content="✨ Nackt" Tag="nude" Click="OutfitQuick_Click"
+                                        Background="Transparent" Foreground="#EF4444" BorderThickness="0"
+                                        HorizontalContentAlignment="Left" Padding="8,4" Cursor="Hand"/>
+                            </StackPanel>
+                        </Border>
+                    </Popup>
+                    <Button HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Style="{StaticResource IconButtonStyle}"
+                            Click="ResetCamera_Click"
+                            ToolTip="Kamera zurücksetzen">
+                        <TextBlock FontSize="14">⟳</TextBlock>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>
