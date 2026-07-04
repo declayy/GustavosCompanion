@@ -511,7 +511,7 @@
     <Grid>
         <Grid.ColumnDefinitions>
             <!-- Companion panel -->
-            <ColumnDefinition Width="300"/>
+            <ColumnDefinition x:Name="CompanionCol" Width="300"/>
             <!-- Separator -->
             <ColumnDefinition Width="1"/>
             <!-- Chat panel -->
@@ -534,11 +534,13 @@
             </Grid>
         </Border>
 
-        <!-- Vertical separator -->
-        <Rectangle Grid.Column="1" Fill="#1E1E2E"/>
+        <!-- Vertical separator (hidden in creation mode) -->
+        <Rectangle Grid.Column="1" Fill="#1E1E2E"
+                   Visibility="{Binding IsCreationMode, Converter={StaticResource InvBoolToVis}}"/>
 
-        <!-- ═══════════ CHAT PANEL ═══════════ -->
-        <Grid Grid.Column="2" Background="#0A0A0F">
+        <!-- ═══════════ CHAT PANEL (hidden in creation mode — Unity stays) ═══════════ -->
+        <Grid Grid.Column="2" Background="#0A0A0F"
+              Visibility="{Binding IsCreationMode, Converter={StaticResource InvBoolToVis}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>

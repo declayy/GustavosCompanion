@@ -1,3 +1,5 @@
+using GustavosCompanion.App.Controls;
+using GustavosCompanion.App.Models;
 using GustavosCompanion.App.Services;
 using GustavosCompanion.App.Services.License;
 using GustavosCompanion.App.ViewModels;
@@ -18,19 +20,35 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        // ── Global crash logging — capture every unhandled exception to a file ──
-        DispatcherUnhandledException        += (_, ex) => LogCrash("Dispatcher", ex.Exception);
-        AppDomain.CurrentDomain.UnhandledException += (_, ex) => LogCrash("AppDomain", ex.ExceptionObject as Exception);
-        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, ex) => LogCrash("Task", ex.Exception);
+        AppLogger.Initialize();
+        AppLogger.Log.Information("GustavosCompanion starting up (v{Version})",
+            System.Reflection.Assembly.GetExecutingAssembly().GetName().Version);
 
-        var settingsSvc = new SettingsService();
-        var settings    = settingsSvc.Load();
+        // ── Global crash logging ──────────────────────────────────────────────
+        DispatcherUnhandledException += (_, ex) =>
+        {
+            AppLogger.Log.Fatal(ex.Exception, "Unhandled Dispatcher exception");
+            LogCrash("Dispatcher", ex.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
+        {
+            AppLogger.Log.Fatal(ex.ExceptionObject as Exception, "Unhandled AppDomain exception");
+            LogCrash("AppDomain", ex.ExceptionObject as Exception);
+        };
+        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, ex) =>
+        {
+            AppLogger.Log.Error(ex.Exception, "Unobserved Task exception");
+            LogCrash("Task", ex.Exception);
+        };
 
-        // ── License gate (always validates — never skips) ──────────────────────
-        // LicenseWindow auto-validates on Loaded if a key is already saved and
-        // dismisses itself instantly on success. A user who edits the settings JSON
-        // still hits the network validator.
-        ShowLicenseWindowThenContinue(settingsSvc);
+        ShowLicenseWindowThenContinue(new SettingsService());
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        AppLogger.Log.Information("GustavosCompanion shutting down");
+        AppLogger.CloseAndFlush();
+        base.OnExit(e);
     }
 
     private static void LogCrash(string source, Exception? ex)
@@ -38,12 +56,13 @@ public partial class App : Application
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(CrashLogPath)!);
-            var entry = $"\n===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} [{source}] =====\n{ex}\n";
-            File.AppendAllText(CrashLogPath, entry);
+            File.AppendAllText(CrashLogPath,
+                $"\n===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} [{source}] =====\n{ex}\n");
         }
         catch { }
     }
 
+    // ── License ───────────────────────────────────────────────────────────
     private void ShowLicenseWindowThenContinue(SettingsService settingsSvc)
     {
         var licWin = new LicenseWindow(settingsSvc);
@@ -51,6 +70,7 @@ public partial class App : Application
         licWin.Show();
     }
 
+    // ── Main entry point after license ───────────────────────────────────
     private void ContinueAfterLicense(SettingsService settingsSvc)
     {
         var settings = settingsSvc.Load();
@@ -59,25 +79,36 @@ public partial class App : Application
         var vm       = new MainViewModel(ollama, settingsSvc, charSvc);
 
         if (!settings.SetupDone)
-            ShowSetupThenMain(vm, settingsSvc, settings);
+        {
+            // First-ever launch: Ollama setup → character creator → main
+            ShowSetupWindow(vm, settingsSvc, settings, charSvc);
+        }
+        else if (!settings.CharacterCreationDone)
+        {
+            // Setup done but character never created (e.g. existing user after update)
+            _ = EnsureOllamaRunningAsync(settingsSvc);
+            ShowCharacterCreatorWindow(vm, settingsSvc, settings, charSvc);
+        }
         else
+        {
+            // Normal launch — everything already configured
+            _ = EnsureOllamaRunningAsync(settingsSvc);
             new MainWindow(vm).Show();
+        }
     }
 
-    private static void ShowSetupThenMain(
+    // ── Step 1: Ollama setup ──────────────────────────────────────────────
+    private static void ShowSetupWindow(
         MainViewModel vm, SettingsService settingsSvc,
-        Models.CompanionSettings settings)
+        CompanionSettings settings, CharacterService charSvc)
     {
-        var setupSvc = new SetupService();
-        var setupVm  = new SetupViewModel(setupSvc);
+        var setupVm = new SetupViewModel(new SetupService());
 
-        var setupWindow = new Window
+        var win = new Window
         {
             Title                 = "Gustavos Companion — Einrichtung",
-            Width                 = 680,
-            Height                = 620,
-            MinWidth              = 560,
-            MinHeight             = 480,
+            Width                 = 680, Height                = 620,
+            MinWidth              = 560, MinHeight             = 480,
             WindowStyle           = WindowStyle.None,
             ResizeMode            = ResizeMode.CanResizeWithGrip,
             AllowsTransparency    = true,
@@ -90,10 +121,51 @@ public partial class App : Application
         {
             settings.SetupDone = true;
             settingsSvc.Save(settings);
-            new MainWindow(vm).Show();
-            setupWindow.Close();
+            win.Close();
+            ShowCharacterCreatorWindow(vm, settingsSvc, settings, charSvc);
         };
 
-        setupWindow.Show();
+        win.Show();
+    }
+
+    // ── Step 2: Character creator (runs inside MainWindow — Unity visible from the start) ──
+    private static void ShowCharacterCreatorWindow(
+        MainViewModel vm, SettingsService settingsSvc,
+        CompanionSettings settings, CharacterService charSvc)
+    {
+        charSvc.Load();
+
+        var mainWin = new MainWindow(vm);
+
+        mainWin.CharacterEditorControl.CreationComplete += config =>
+        {
+            settings.CharacterCreationDone = true;
+            settingsSvc.Save(settings);
+        };
+
+        mainWin.Show();
+        mainWin.StartCreationMode();
+    }
+
+    // ── Background Ollama check ───────────────────────────────────────────
+    private static async Task EnsureOllamaRunningAsync(SettingsService settingsSvc)
+    {
+        try
+        {
+            var svc = new SetupService { OllamaHost = settingsSvc.Load().OllamaHost };
+            if (await svc.IsOllamaRunningAsync()) return;
+
+            var exe = svc.FindOllamaExe();
+            if (exe == null) return;
+
+            svc.StartOllama(exe);
+
+            for (int i = 0; i < 20; i++)
+            {
+                await Task.Delay(500);
+                if (await svc.IsOllamaRunningAsync()) return;
+            }
+        }
+        catch { }
     }
 }

@@ -38,6 +38,11 @@ public sealed class BrainService : IDisposable
         try
         {
             _conn.Open();
+            using (var wal = _conn.CreateCommand())
+            {
+                wal.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+                wal.ExecuteNonQuery();
+            }
             using (var cmd = _conn.CreateCommand())
             {
                 cmd.CommandText = @"

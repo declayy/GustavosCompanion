@@ -34,10 +34,15 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = vm;
 
-        // Wire up character editor
-        CharacterEditorControl.Init(vm.CharSvc);
+        // Wire up character creator panel
+        CharacterEditorControl.Init(vm, vm.CharSvc);
         CharacterEditorControl.ConfigSaved += _ =>
         {
+            vm.ShowCharacterEditor = false;
+        };
+        CharacterEditorControl.CreationComplete += config =>
+        {
+            vm.IsCreationMode      = false;
             vm.ShowCharacterEditor = false;
         };
 
@@ -91,6 +96,18 @@ public partial class MainWindow : Window
             dwTimeout = 0
         };
         FlashWindowEx(ref info);
+    }
+
+    public void StartCreationMode()
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            vm.IsCreationMode      = true;
+            vm.ShowCharacterEditor = true;
+            vm.ShowSettings        = false;
+            vm.ShowGallery         = false;
+        }
+        CharacterEditorControl.EnterCreationMode();
     }
 
     private void TitleBar_MouseDown(object sender, MouseButtonEventArgs e)

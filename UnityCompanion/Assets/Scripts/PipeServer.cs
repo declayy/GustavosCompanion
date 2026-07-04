@@ -37,7 +37,8 @@ public class PipeServer : MonoBehaviour
             {
                 using var pipe = new NamedPipeServerStream(
                     "GustavosCompanion3D",
-                    PipeDirection.InOut, 1,
+                    PipeDirection.InOut,
+                    NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Byte,
                     PipeOptions.None, 8192, 8192);
 

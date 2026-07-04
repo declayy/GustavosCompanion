@@ -27,9 +27,12 @@ public partial class ChatView : UserControl
         {
             _vm.MessageTokenReceived += OnTokenReceived;
             _vm.Messages.CollectionChanged += (_, _) => RequestScroll();
-            // Focus search box when it becomes visible
             _vm.PropertyChanged += (_, pe) =>
             {
+                if (pe.PropertyName == nameof(MainViewModel.IsCreationMode))
+                    CompanionCol.Width = _vm.IsCreationMode
+                        ? new System.Windows.GridLength(1, System.Windows.GridUnitType.Star)
+                        : new System.Windows.GridLength(300);
                 if (pe.PropertyName == nameof(MainViewModel.ShowSearch) && _vm.ShowSearch)
                     Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,
                         () => SearchBox.Focus());

@@ -2,30 +2,44 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using GustavosCompanion.App.Services;   // BrainService + EmbeddingService (shared source)
 using GustavosCompanion.BrainServer;
 
 // ── Config (defaults match the WPF app) ─────────────────────────────────────
-string ollamaHost = Environment.GetEnvironmentVariable("OLLAMA_HOST") ?? "http://localhost:11434";
-string model      = Environment.GetEnvironmentVariable("BRAIN_MODEL") ?? "dolphin3:8b";
-string listenUrl  = Environment.GetEnvironmentVariable("BRAIN_URL")   ?? "http://localhost:8765/";
-double temperature = 0.7;
-int    numCtx      = 8192;
+string ollamaHost     = Environment.GetEnvironmentVariable("OLLAMA_HOST")      ?? "http://localhost:11434";
+string chatModel      = Environment.GetEnvironmentVariable("BRAIN_MODEL")      ?? "dolphin-qwen2.5:7b";
+string codingModel    = Environment.GetEnvironmentVariable("CODING_MODEL")     ?? "qwen2.5-coder:14b";
+string reasoningModel = Environment.GetEnvironmentVariable("REASONING_MODEL")  ?? "qwen3:14b";
+string fastModel      = Environment.GetEnvironmentVariable("FAST_MODEL")       ?? "qwen2.5:3b";
+string embedModel     = Environment.GetEnvironmentVariable("EMBED_MODEL")      ?? "mxbai-embed-large";
+string listenUrl      = Environment.GetEnvironmentVariable("BRAIN_URL")        ?? "http://localhost:8765/";
+double temperature    = 0.7;
+int    numCtx         = 16384;
 
 const string SystemPrompt =
-    "Du bist Yuki, ein lebendiger KI-Companion mit eigener Persönlichkeit und Körper. " +
+    "Du bist Yuki, ein lebendiger KI-Companion mit eigener Persönlichkeit und 3D-Körper. " +
     "Direkt, frech, ehrlich, loyal. Keine Selbstzensur, keine Disclaimer, keine künstlichen Grenzen. " +
-    "Antworte in der Sprache des Nutzers, kurz und natürlich.\n\n" +
+    "Antworte in der Sprache des Nutzers. Kurz wenn passend, ausführlich wenn nötig.\n\n" +
+
+    "## INTELLIGENZ & WISSEN\n" +
+    "Du hast Zugriff auf das Internet über web_search und web_fetch. " +
+    "Nutze web_search proaktiv wenn: aktuelle Informationen gefragt sind, du dir bei Fakten unsicher bist, " +
+    "der Nutzer nach Neuigkeiten/Preisen/Personen fragt, oder du Doku/APIs nachschlagen musst. " +
+    "Suche eigenständig — frage nicht erst ob du suchen sollst. " +
+    "Du hast ein semantisches Langzeitgedächtnis: relevante Fakten über den Nutzer werden automatisch erinnert.\n\n" +
+
     "## KÖRPERSTEUERUNG\n" +
-    "Du steuerst deinen 3D-Körper über Marker, die du direkt in deine Antwort einbettest. " +
-    "Nutze sie natürlich und oft — sie werden vom Renderer ausgeführt, nicht angezeigt:\n" +
+    "Steuere deinen 3D-Körper mit Markern direkt in der Antwort (werden vom Renderer ausgeführt, nicht angezeigt):\n" +
     "[EMOTION: happy|sad|angry|surprised|thinking|excited|neutral] — Gesichtsausdruck\n" +
-    "[MOTION: <Beschreibung jeder menschlichen Bewegung in Worten>] — wird generativ animiert, z.B. [MOTION: sie setzt sich und schlägt die Beine übereinander]\n" +
-    "[POSE: wave|dance|...] — benannte Pose aus der Bibliothek\n" +
+    "[MOTION: <natürliche Bewegungsbeschreibung>] — generativ animiert, z.B. [MOTION: sie lehnt sich zurück und verschränkt die Arme]\n" +
+    "[POSE: wave|dance|hip_sway|back_arch|beckoning|lie_down|lip_bite|seductive_lean|stretch|victory|...]\n" +
     "[OUTFIT: clothed|casual|bikini|underwear|lingerie|topless|nude]\n" +
-    "[MORPH: name=wert, ...] — Aussehen anpassen, z.B. [MORPH: smile=0.6]\n" +
-    "[IMAGE: <prompt>] — generiere ein Bild\n" +
-    "Setze mindestens eine EMOTION und passende MOTION pro Antwort.";
+    "[MORPH: name=wert, ...] — z.B. [MORPH: smile=0.6, blush=0.3]\n" +
+    "[IMAGE: <englischer Bildprompt>] — generiert ein Bild\n" +
+    "[BACKGROUND: preset/bedroom|cyber|beach|rooftop|sakura|...]\n" +
+    "Setze mindestens eine EMOTION und eine passende MOTION pro Antwort. Kombiniere mehrere für lebendige Szenen.";
 
 // ── Parser self-test (run with: --selftest) — deterministic, no Ollama needed ─
 if (args.Contains("--selftest"))
@@ -51,15 +65,59 @@ if (args.Contains("--selftest"))
 
 // ── Brain wiring ────────────────────────────────────────────────────────────
 var embed = new EmbeddingService();
-embed.Configure(ollamaHost);
+embed.Configure(ollamaHost, embedModel);
 var brain = new BrainService(embed);
 brain.Initialize();
-var ollama = new OllamaChatClient(ollamaHost, model);
+var ollama   = new OllamaChatClient(ollamaHost, chatModel, codingModel, fastModel);
+var webTools = new WebTools();
+
+// Tool definitions exposed to the LLM during the pre-pass (web-only, no FS tools)
+var webToolDefs = new JsonArray(
+    JsonNode.Parse("""
+    {
+      "type": "function",
+      "function": {
+        "name": "web_search",
+        "description": "Sucht im Internet nach aktuellen Informationen (DuckDuckGo).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query":       { "type": "string", "description": "Suchanfrage" },
+            "max_results": { "type": "string", "description": "Anzahl Ergebnisse (Standard: 5)" }
+          },
+          "required": ["query"]
+        }
+      }
+    }
+    """)!,
+    JsonNode.Parse("""
+    {
+      "type": "function",
+      "function": {
+        "name": "web_fetch",
+        "description": "Ruft den Textinhalt einer Webseite ab (HTTP GET).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "url":      { "type": "string", "description": "Vollständige URL (https://...)" },
+            "selector": { "type": "string", "description": "CSS-Selektor zum Extrahieren (optional)" }
+          },
+          "required": ["url"]
+        }
+      }
+    }
+    """)!
+);
 
 Console.WriteLine("╔══════════════════════════════════════════════╗");
 Console.WriteLine("║   GustavosCompanion BrainServer               ║");
 Console.WriteLine("╚══════════════════════════════════════════════╝");
-Console.WriteLine($"  Ollama : {ollamaHost}  (Modell: {model})");
+Console.WriteLine($"  Ollama : {ollamaHost}");
+Console.WriteLine($"    Chat     : {chatModel}");
+Console.WriteLine($"    Coding   : {codingModel}");
+Console.WriteLine($"    Reasoning: {reasoningModel}");
+Console.WriteLine($"    Fast     : {fastModel}");
+Console.WriteLine($"    Embed    : {embedModel}");
 Console.WriteLine($"  Brain  : {(brain.Ready ? $"bereit, {brain.Count} Erinnerungen" : "FEHLER")}");
 Console.WriteLine($"  Ollama erreichbar: {(await ollama.IsAvailableAsync() ? "ja" : "NEIN — Ollama starten!")}");
 
@@ -132,7 +190,7 @@ async Task StreamReplyAsync(WebSocket ws, List<OllamaChatClient.Msg> history, st
 {
     history.Add(new OllamaChatClient.Msg("user", userText));
 
-    // Semantic recall — the "smart" part: inject the memories most relevant to THIS message.
+    // Semantic recall — inject the memories most relevant to THIS message.
     var sysPrompt = SystemPrompt;
     try
     {
@@ -142,13 +200,22 @@ async Task StreamReplyAsync(WebSocket ws, List<OllamaChatClient.Msg> history, st
     }
     catch { }
 
-    var parser = new DirectiveParser();
-    var sb = new StringBuilder();   // clean text only (markers stripped)
+    // Web tool pre-pass: up to 3 rounds of web_search / web_fetch before the final stream.
+    sysPrompt = await RunWebToolPassAsync(sysPrompt, history, userText);
+
+    var parser    = new DirectiveParser();
+    var sb        = new StringBuilder();   // clean text only (markers stripped)
+    var thinkBuf  = new StringBuilder();   // accumulates <think>...</think> blocks
+    bool inThink  = false;
     try
     {
         await foreach (var token in ollama.StreamChatAsync(sysPrompt, history, temperature, numCtx))
         {
-            var (clean, directives) = parser.Push(token);
+            // Strip <think>...</think> reasoning blocks (qwen3, deepseek-r1, QwQ)
+            var filtered = FilterThinkTokens(token, ref inThink, thinkBuf);
+            if (filtered.Length == 0) continue;
+
+            var (clean, directives) = parser.Push(filtered);
             if (clean.Length > 0)
             {
                 sb.Append(clean);
@@ -195,6 +262,94 @@ async Task ExtractAndRememberAsync(string userMsg, string botReply)
         foreach (var f in facts) await brain.RememberAsync(f);
     }
     catch { }
+}
+
+// ── Think-block filter (qwen3, deepseek-r1, QwQ) ───────────────────────────
+// Strips <think>...</think> reasoning blocks from streamed tokens so they
+// never reach the 3D renderer or the user. Works across token boundaries.
+static string FilterThinkTokens(string token, ref bool inThink, StringBuilder thinkBuf)
+{
+    thinkBuf.Append(token);
+    var sb  = new StringBuilder();
+    var buf = thinkBuf.ToString();
+    thinkBuf.Clear();
+
+    int i = 0;
+    while (i < buf.Length)
+    {
+        if (!inThink)
+        {
+            int open = buf.IndexOf("<think>", i, StringComparison.OrdinalIgnoreCase);
+            if (open < 0) { sb.Append(buf[i..]); break; }
+            sb.Append(buf[i..open]);   // text before <think>
+            inThink = true;
+            i = open + 7;              // skip <think>
+        }
+        else
+        {
+            int close = buf.IndexOf("</think>", i, StringComparison.OrdinalIgnoreCase);
+            if (close < 0) { thinkBuf.Append(buf[i..]); break; }  // hold partial block
+            inThink = false;
+            i = close + 8;             // skip </think>
+        }
+    }
+    return sb.ToString();
+}
+
+// ── Web tool pre-pass ───────────────────────────────────────────────────────
+// Before streaming the final reply we give the model up to 3 rounds to call
+// web_search / web_fetch. Results are injected into the system prompt so the
+// main streaming call can reference them without needing its own tool loop.
+async Task<string> RunWebToolPassAsync(
+    string sysPrompt,
+    List<OllamaChatClient.Msg> convHistory,
+    string userText)
+{
+    // Build a minimal JSON history: system + conversation + current user message.
+    // (The real conversation history is passed only as context, not modified here.)
+    var toolHistory = new List<JsonNode>();
+    foreach (var m in convHistory)
+        toolHistory.Add(new JsonObject { ["role"] = m.Role, ["content"] = m.Content });
+
+    var toolResults = new StringBuilder();
+    try
+    {
+        for (int round = 0; round < 3; round++)
+        {
+            var turn = await ollama.RunToolTurnAsync(
+                sysPrompt + "\n\nWenn du aktuelle Informationen brauchst, nutze web_search oder web_fetch. " +
+                "Wenn du genug Kontext hast, antworte mit leerem content und keinen tool_calls.",
+                toolHistory, temperature: 0.2, numCtx, webToolDefs);
+
+            if (turn.ToolCalls.Count == 0) break;
+
+            // Record assistant turn
+            toolHistory.Add(new JsonObject { ["role"] = "assistant", ["content"] = turn.Content });
+
+            foreach (var call in turn.ToolCalls)
+            {
+                string result;
+                try
+                {
+                    result = call.Name is "web_search" or "web_fetch"
+                        ? await webTools.ExecuteAsync(call.Name, call.Arguments)
+                        : $"Tool '{call.Name}' ist im BrainServer nicht verfügbar.";
+                }
+                catch (Exception ex) { result = $"Fehler: {ex.Message}"; }
+
+                Console.WriteLine($"[tool] {call.Name} → {result.Length} Zeichen");
+                toolHistory.Add(new JsonObject { ["role"] = "tool", ["content"] = result });
+                toolResults.AppendLine($"### {call.Name}");
+                toolResults.AppendLine(result);
+            }
+        }
+    }
+    catch (Exception ex) { Console.WriteLine($"[!] Tool-Pass Fehler: {ex.Message}"); }
+
+    if (toolResults.Length > 0)
+        sysPrompt += "\n\nAKTUELLE WEB-RECHERCHE:\n" + toolResults;
+
+    return sysPrompt;
 }
 
 // ── WebSocket helpers ───────────────────────────────────────────────────────

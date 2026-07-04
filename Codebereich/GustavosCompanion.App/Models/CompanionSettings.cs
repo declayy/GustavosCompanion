@@ -53,8 +53,19 @@ public class CompanionSettings
 
     public string OllamaHost { get; set; } = "http://localhost:11434";
 
-    // dolphin-qwen2.5 = Dolphin uncensored fine-tune on Qwen2.5 base — strong + no restrictions
-    public string ModelName { get; set; } = "dolphin-qwen2.5:7b";
+    // ── Model routing — each task uses the model best suited for it ───────────
+    // Chat / personality — uncensored, conversational
+    public string ModelName      { get; set; } = "dolphin-qwen2.5:7b";
+    // Coding / agent mode — best local code model
+    public string CodingModel    { get; set; } = "qwen2.5-coder:14b";
+    // Reasoning / complex planning — Qwen3 with thinking mode (newer + better than deepseek-r1:14b)
+    public string ReasoningModel { get; set; } = "qwen3:14b";
+    // Vision — MiniCPM-V beats llama3.2-vision:11b on most benchmarks and is smaller
+    public string VisionModel    { get; set; } = "minicpm-v:8b";
+    // Fast — Qwen2.5:3b has better instruction following than llama3.2:3b
+    public string FastModel      { get; set; } = "qwen2.5:3b";
+    // Embeddings — mxbai-embed-large: MTEB 64.7 vs nomic's 62.0, 1024-dim
+    public string EmbeddingModel { get; set; } = "mxbai-embed-large";
 
     public string VrmPath { get; set; } = string.Empty;
 
@@ -83,6 +94,9 @@ public class CompanionSettings
 
     // First-run setup wizard
     public bool SetupDone { get; set; } = false;
+
+    // Character creator completed — mandatory before first chat
+    public bool CharacterCreationDone { get; set; } = false;
 
     // User birthday "DD.MM" — checked on startup for celebration
     public string Birthday { get; set; } = string.Empty;
@@ -132,14 +146,44 @@ public class CompanionSettings
         "cropped, worst quality, low quality, jpeg artifacts, signature, watermark, blurry, " +
         "deformed, ugly, poorly drawn";
 
-    // ── Voice / TTS (Windows SAPI5) ──────────────────────────────────────────
-    public bool   VoiceEnabled { get; set; } = false;
-    public string VoiceName    { get; set; } = "";
-    public int    VoiceRate    { get; set; } = 1;
-    public int    VoiceVolume  { get; set; } = 85;
+    // ── Voice / TTS ──────────────────────────────────────────────────────────
+    public bool   VoiceEnabled    { get; set; } = false;
+    public string VoiceName       { get; set; } = "";
+    public int    VoiceRate       { get; set; } = 1;
+    public int    VoiceVolume     { get; set; } = 85;
+    // Edge TTS: free Azure Neural TTS via Edge WebSocket — higher quality than SAPI5
+    public bool   UseEdgeTts      { get; set; } = false;
+    public string EdgeTtsVoice    { get; set; } = "de-DE-KatjaNeural";
+    public float  EdgeTtsRate     { get; set; } = 0f;   // %
+    public float  EdgeTtsPitch    { get; set; } = 0f;   // Hz
+
+    // Piper TTS: fully offline neural TTS — best quality at $0, no internet required
+    public bool   UsePiperTts     { get; set; } = false;
+    public string PiperTtsVoice   { get; set; } = "de_DE-thorsten_emotional-medium";
+    public float  PiperTtsSpeed   { get; set; } = 1.0f; // length_scale: <1 faster, >1 slower
 
     // ── Voice wake word ("Hey [Name]") ───────────────────────────────────────
     public bool WakeWordEnabled { get; set; } = false;
+
+    // ── Relationship progression ───────────────────────────────────────────────
+    // Invisible level 1-10 that grows through conversation depth and time together.
+    // Affects Yuki's tone, vocabulary, available poses, and openness.
+    // Does NOT reset on /clear — it persists across all sessions.
+    public int    RelationshipLevel   { get; set; } = 1;
+    public double RelationshipXp      { get; set; } = 0.0;   // 0-100 within each level
+    public long   TotalMessagesSent   { get; set; } = 0;      // cumulative user messages
+    public string LastSessionDate     { get; set; } = string.Empty; // "yyyy-MM-dd" for streak tracking
+    public int    SessionStreak       { get; set; } = 0;      // consecutive days with activity
+
+    // ── Author's Notes — injected deep in history to keep the AI in-character ───
+    // Inspired by SillyTavern's [A/N:] feature. Depth=0 means after the last message,
+    // Depth=4 means 4 messages from the bottom (default: near recent context, noticeable).
+    public string AuthorNotes      { get; set; } = string.Empty;
+    public int    AuthorNotesDepth { get; set; } = 4;
+
+    // ── Lorebook ──────────────────────────────────────────────────────────────
+    public bool LoreboookEnabled   { get; set; } = true;
+    public int  LoreboookScanDepth { get; set; } = 30;  // messages scanned for keyword matches
 
     // ── License ───────────────────────────────────────────────────────────────
     public string LicenseKey   { get; set; } = string.Empty;

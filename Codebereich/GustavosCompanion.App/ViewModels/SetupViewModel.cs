@@ -17,19 +17,21 @@ public partial class SetupViewModel : ObservableObject
 
     [ObservableProperty] private string _ollamaInstallNote = string.Empty;
     [ObservableProperty] private string _ollamaRunNote     = string.Empty;
-    [ObservableProperty] private string _modelNote         = "Wird nach Ollama-Start geprüft";
-    [ObservableProperty] private string _unityNote         = string.Empty;
+    [ObservableProperty] private string _modelNote         = "Wird geprüft...";
     [ObservableProperty] private string _modelProgress     = string.Empty;
+    [ObservableProperty] private string _unityNote         = string.Empty;
 
-    [ObservableProperty] private bool   _isRunning;
-    [ObservableProperty] private bool   _allDone;
-    [ObservableProperty] private bool   _canProceedWithoutUnity;
+    [ObservableProperty] private bool _isRunning;
+    [ObservableProperty] private bool _allDone;
+    [ObservableProperty] private bool _canProceedWithoutUnity;
 
     private string? _ollamaExe;
 
     public SetupViewModel(SetupService svc)
     {
         _svc = svc;
+        // Auto-start setup immediately — no button press needed
+        _ = RunSetupAsync();
     }
 
     // ── Entry point ───────────────────────────────────────────────────────────
@@ -45,9 +47,7 @@ public partial class SetupViewModel : ObservableObject
         {
             await CheckOllamaRunningAsync();
             if (OllamaRunStatus == SetupStatus.Ok)
-            {
-                await CheckModelAsync();
-            }
+                await CheckAndPullAllModelsAsync();
         }
         CheckUnityPlayer();
         EvaluateCompletion();
@@ -61,13 +61,14 @@ public partial class SetupViewModel : ObservableObject
     {
         OllamaInstallStatus = SetupStatus.Checking;
         OllamaInstallNote   = "Suche Ollama...";
-        await Task.Delay(300);
+        await Task.Delay(200);
 
         _ollamaExe = _svc.FindOllamaExe();
         if (_ollamaExe != null)
         {
+            var isBundled = _ollamaExe.Equals(_svc.BundledOllamaPath, StringComparison.OrdinalIgnoreCase);
             OllamaInstallStatus = SetupStatus.Ok;
-            OllamaInstallNote   = _ollamaExe;
+            OllamaInstallNote   = isBundled ? "Bundled ✓" : _ollamaExe;
         }
         else
         {
@@ -86,18 +87,16 @@ public partial class SetupViewModel : ObservableObject
         if (await _svc.IsOllamaRunningAsync())
         {
             OllamaRunStatus = SetupStatus.Ok;
-            OllamaRunNote   = "Läuft";
+            OllamaRunNote   = "Läuft ✓";
             return;
         }
 
-        // Try to start it automatically
         OllamaRunStatus = SetupStatus.Fixing;
-        OllamaRunNote   = "Starte Ollama...";
+        OllamaRunNote   = "Starte Ollama automatisch...";
 
         if (_ollamaExe != null) _svc.StartOllama(_ollamaExe);
 
-        // Wait up to 8 seconds for it to come up
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < 20; i++)
         {
             await Task.Delay(500);
             if (await _svc.IsOllamaRunningAsync())
@@ -112,40 +111,58 @@ public partial class SetupViewModel : ObservableObject
         OllamaRunNote   = "Konnte Ollama nicht starten — bitte manuell starten";
     }
 
-    // ── Step 3: Model ─────────────────────────────────────────────────────────
+    // ── Step 3: All required models ───────────────────────────────────────────
 
-    private async Task CheckModelAsync()
+    private async Task CheckAndPullAllModelsAsync()
     {
         ModelStatus = SetupStatus.Checking;
-        ModelNote   = "Prüfe Modell...";
+        ModelNote   = "Prüfe Modelle...";
+        ModelProgress = "";
 
-        if (await _svc.IsModelPulledAsync())
+        List<string> missing;
+        try { missing = await _svc.GetMissingRequiredModelsAsync(); }
+        catch { missing = [.. SetupService.RequiredModels]; }
+
+        if (missing.Count == 0)
         {
             ModelStatus = SetupStatus.Ok;
-            ModelNote   = $"{_svc.ModelName} vorhanden ✓";
+            ModelNote   = $"Alle {SetupService.RequiredModels.Length} Modelle vorhanden ✓";
             return;
         }
 
-        // Auto-pull
-        ModelStatus    = SetupStatus.Fixing;
-        ModelNote      = $"Lade {_svc.ModelName} herunter...";
-        ModelProgress  = "";
+        ModelStatus = SetupStatus.Fixing;
+        var total = missing.Count;
+        var errors = new List<string>();
 
-        try
+        for (int i = 0; i < missing.Count; i++)
         {
-            await _svc.PullModelAsync(line =>
+            var model = missing[i];
+            ModelNote     = $"Lade Modell {i + 1}/{total}: {model}";
+            ModelProgress = "";
+
+            try
             {
-                ModelProgress = line.Length > 80 ? line[..80] : line;
-            });
-            ModelStatus   = SetupStatus.Ok;
-            ModelNote     = $"{_svc.ModelName} heruntergeladen ✓";
-            ModelProgress = "";
+                await _svc.PullModelAsync(model, line =>
+                {
+                    ModelProgress = line.Length > 90 ? line[..90] : line;
+                });
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{model}: {ex.Message}");
+            }
         }
-        catch (Exception ex)
+
+        ModelProgress = "";
+        if (errors.Count == 0)
         {
-            ModelStatus   = SetupStatus.Failed;
-            ModelNote     = $"Fehler: {ex.Message}";
-            ModelProgress = "";
+            ModelStatus = SetupStatus.Ok;
+            ModelNote   = $"Alle {total} Modelle heruntergeladen ✓";
+        }
+        else
+        {
+            ModelStatus = SetupStatus.Failed;
+            ModelNote   = $"Fehler: {string.Join(", ", errors)}";
         }
     }
 
@@ -162,7 +179,7 @@ public partial class SetupViewModel : ObservableObject
         else
         {
             UnityStatus = SetupStatus.Failed;
-            UnityNote   = "Noch nicht gebaut — siehe Anleitung unten";
+            UnityNote   = "3D-Körper nicht vorhanden — Chat funktioniert ohne ihn";
         }
     }
 
@@ -175,8 +192,11 @@ public partial class SetupViewModel : ObservableObject
                        && ModelStatus         == SetupStatus.Ok;
         bool unityReady = UnityStatus == SetupStatus.Ok;
 
-        AllDone               = chatReady && unityReady;
+        AllDone                = chatReady && unityReady;
         CanProceedWithoutUnity = chatReady && !unityReady;
+
+        // Auto-proceed when everything is ready
+        if (AllDone) Proceed();
     }
 
     [RelayCommand]

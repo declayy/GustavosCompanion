@@ -122,9 +122,10 @@ public partial class Companion3D : UserControl
         // Apply current character config
         if (CharacterConfig != null) SendConfig(CharacterConfig);
 
-        // Load pending VRM
-        if (_pendingVrm != null)     SendVrm(_pendingVrm);
-        else                         SendEmotion(_pendingEmotion);
+        // Load pending VRM — fall back to bundled yuki.vrm if none configured
+        var vrmToLoad = _pendingVrm ?? FindBundledVrm();
+        if (vrmToLoad != null) SendVrm(vrmToLoad);
+        else                   SendEmotion(_pendingEmotion);
 
         // Restore persisted scene state (outfit + background) and custom poses
         if (DataContext is ViewModels.MainViewModel vm)
@@ -158,7 +159,8 @@ public partial class Companion3D : UserControl
         vm.PropertyChanged += (_, pe) =>
         {
             if (pe.PropertyName is nameof(MainViewModel.ShowCharacterEditor) or nameof(MainViewModel.ShowSettings))
-                _bridge?.SetVisible(!vm.ShowCharacterEditor && !vm.ShowSettings);
+                // Keep Unity visible when character editor is open (transparent left column shows Unity)
+                _bridge?.SetVisible(!vm.ShowSettings);
         };
         vm.GestureRequested           += OnGestureRequested;
         vm.BackgroundChangeRequested  += OnBackgroundChangeRequested;
@@ -166,7 +168,13 @@ public partial class Companion3D : UserControl
         vm.AppearanceChangeRequested  += OnAppearanceChangeRequested;
         vm.OutfitChangeRequested      += OnOutfitChangeRequested;
         vm.SceneRestoreRequested      += OnSceneRestoreRequested;
+        vm.MorphChangeRequested       += OnMorphChangeRequested;
+        vm.MotionRequested            += OnMotionRequested;
+        vm.UnityCommandRequested      += OnUnityCommandRequested;
     }
+
+    void OnUnityCommandRequested(object cmd)
+        => _bridge?.Send(cmd);
 
     void OnGestureRequested(string gesture) =>
         _bridge?.Send(new { cmd = "gesture", name = gesture });
@@ -176,6 +184,12 @@ public partial class Companion3D : UserControl
 
     void OnLearnPoseRequested(string rawJson) =>
         _bridge?.SendRaw(rawJson);
+
+    void OnMorphChangeRequested(string morphJson) =>
+        _bridge?.Send(new { cmd = "setBodyMorphs", morphs = morphJson });
+
+    void OnMotionRequested(string poseJson) =>
+        _bridge?.SendRaw(poseJson);
 
     void OnAppearanceChangeRequested(string morphsJson, string matsJson)
     {
@@ -244,6 +258,19 @@ public partial class Companion3D : UserControl
 
     void SendVrm(string path) =>
         _bridge?.Send(new { cmd = "loadVrm", path });
+
+    static string? FindBundledVrm()
+    {
+        var basePath = AppContext.BaseDirectory;
+        // Check common bundled locations — shipped as Assets/yuki.vrm or beside the exe
+        var candidates = new[]
+        {
+            Path.Combine(basePath, "Assets",  "yuki.vrm"),
+            Path.Combine(basePath, "yuki.vrm"),
+            Path.Combine(basePath, "UnityPlayer", "Assets", "yuki.vrm"),
+        };
+        return Array.Find(candidates, File.Exists);
+    }
 
     void SendConfig(CharacterConfig cfg) =>
         _bridge?.Send(new { cmd = "loadConfig", morphs = cfg.Morphs, materials = cfg.Materials });

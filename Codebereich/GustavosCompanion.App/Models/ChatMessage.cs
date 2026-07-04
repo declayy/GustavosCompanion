@@ -64,6 +64,13 @@ public partial class ChatMessage : ObservableObject
         OnPropertyChanged(nameof(IsThinking));
     }
 
+    partial void OnSwipeIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(SwipeLabel));
+        OnPropertyChanged(nameof(CanSwipeLeft));
+        OnPropertyChanged(nameof(HasSwipes));
+    }
+
     public static ChatMessage User(string content) =>
         new() { Role = "user", Content = content };
 
@@ -75,6 +82,46 @@ public partial class ChatMessage : ObservableObject
 
     public static ChatMessage Image(string path, string prompt = "") =>
         new() { Role = "image", ImagePath = path, ImagePrompt = prompt, Content = prompt };
+
+    // ── Message swipes (SillyTavern-style alternative responses) ─────────────────
+    // Stores alternatives generated via the Regenerate command so the user can browse them.
+    public List<string> Swipes          { get; } = [];
+    [ObservableProperty] private int _swipeIndex; // 0 = current content; >0 = alternatives
+
+    public bool HasSwipes    => Swipes.Count > 0;
+    public bool CanSwipeLeft  => SwipeIndex > 0;
+    public bool CanSwipeRight => true; // always allow (generates new alternative)
+    public string SwipeLabel  => Swipes.Count > 0 ? $"{SwipeIndex + 1}/{Swipes.Count + 1}" : string.Empty;
+
+    public void AddSwipe(string alternative)
+    {
+        Swipes.Add(alternative);
+        OnPropertyChanged(nameof(HasSwipes));
+        OnPropertyChanged(nameof(SwipeLabel));
+        OnPropertyChanged(nameof(CanSwipeLeft));
+    }
+
+    /// Navigate to a previous stored alternative.
+    public bool SwipeLeft()
+    {
+        if (SwipeIndex <= 0) return false;
+        SwipeIndex--;
+        Content = SwipeIndex == 0 ? Swipes.FirstOrDefault() ?? Content : Swipes[SwipeIndex - 1];
+        return true;
+    }
+
+    /// Navigate to next stored alternative, or trigger new generation via RegenerateCommand.
+    public bool SwipeRight()
+    {
+        if (SwipeIndex < Swipes.Count)
+        {
+            SwipeIndex++;
+            Content = Swipes[SwipeIndex - 1];
+            return true;
+        }
+        // No more stored — caller should trigger RegenerateCommand
+        return false;
+    }
 
     // ── Message reaction ─────────────────────────────────────────────────────────
     [ObservableProperty] private string? _reaction;   // null = no reaction, else emoji string

@@ -49,6 +49,7 @@ public class FileSystemTools
             "move_file"      => MoveFile(Str("source"), Str("destination")),
             "delete_file"    => DeleteFileTool(Str("path")),
             "run_command"    => await RunCommand(Str("command")),
+            "web_search"     => await WebSearch(Str("query"), IntArg("max_results", 5)),
             "web_fetch"      => await WebFetch(Str("url"), StrOpt("selector")),
             "read_clipboard" => await ReadClipboard(),
             "generate_image" => await GenerateImageAsync(Str("prompt"), StrOpt("negative_prompt")),
@@ -268,13 +269,65 @@ public class FileSystemTools
             var stdout = await stdoutTask;
             var stderr = await stderrTask;
             var output = (stdout + stderr).Trim();
-            const int MaxOut = 10_000;
+            const int MaxOut = 20_000;
             if (output.Length > MaxOut) output = output[..MaxOut] + "\n[abgeschnitten]";
             return string.IsNullOrEmpty(output) ? $"Exitcode: {proc.ExitCode}" : output;
         }
         catch (Exception ex)
         {
             return $"Fehler: {ex.Message}";
+        }
+    }
+
+    private async Task<string> WebSearch(string query, int maxResults = 5)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return "Fehler: Suchanfrage darf nicht leer sein.";
+        maxResults = Math.Clamp(maxResults, 1, 10);
+
+        try
+        {
+            var formData = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["q"]  = query,
+                ["kl"] = "de-de",
+                ["ia"] = "web"
+            });
+            var resp = await _http.PostAsync("https://html.duckduckgo.com/html/", formData);
+            if (!resp.IsSuccessStatusCode)
+                return $"Suche nicht verfügbar (HTTP {(int)resp.StatusCode}).";
+
+            var html = await resp.Content.ReadAsStringAsync();
+
+            // Extract result titles and redirect-URLs (uddg= param holds the real URL)
+            var titleMatches   = Regex.Matches(html,
+                @"class=""result__a[^""]*""\s+href=""[^""]*?uddg=([^&""]+)[^""]*"">(.+?)</a>",
+                RegexOptions.Singleline);
+            var snippetMatches = Regex.Matches(html,
+                @"class=""result__snippet[^""]*"">(.+?)</a>",
+                RegexOptions.Singleline);
+
+            int count = Math.Min(maxResults, titleMatches.Count);
+            if (count == 0)
+                return $"Keine Suchergebnisse für \"{query}\" gefunden.";
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"Suchergebnisse für \"{query}\":");
+            for (int i = 0; i < count; i++)
+            {
+                var url     = Uri.UnescapeDataString(titleMatches[i].Groups[1].Value);
+                var title   = System.Net.WebUtility.HtmlDecode(
+                                  _htmlTagPattern.Replace(titleMatches[i].Groups[2].Value, "").Trim());
+                var snippet = i < snippetMatches.Count
+                    ? System.Net.WebUtility.HtmlDecode(
+                          _htmlTagPattern.Replace(snippetMatches[i].Groups[1].Value, "").Trim())
+                    : "";
+                sb.AppendLine($"\n{i + 1}. {title}\n   {url}\n   {snippet}");
+            }
+            return sb.ToString();
+        }
+        catch (Exception ex)
+        {
+            return $"Fehler bei der Websuche: {ex.Message}";
         }
     }
 
@@ -408,6 +461,10 @@ public class FileSystemTools
             ToolDef("run_command", "Führt einen Shell-Befehl im Workspace aus",
                 Req("command", "Befehl (z.B. dotnet build, git status)")),
 
+            ToolDef("web_search",    "Sucht im Internet nach Informationen (DuckDuckGo) und gibt Titel, URL und Snippet zurück",
+                Req("query",         "Suchanfrage"),
+                Opt("max_results",   "Maximale Anzahl Ergebnisse (Standard: 5, max: 10)")),
+
             ToolDef("web_fetch",     "Ruft den Textinhalt einer Webseite ab (HTTP GET, gibt bereinigten Text zurück)",
                 Req("url",           "Vollständige URL (https://...)"),
                 Opt("selector",      "CSS-Selektor oder HTML-Tag-Name zum Extrahieren (optional)")),
@@ -456,6 +513,10 @@ public class FileSystemTools
 
         ToolDef("run_command", "Führt einen Shell-Befehl im Workspace aus",
             Req("command", "Befehl (z.B. dotnet build, git status)")),
+
+        ToolDef("web_search",    "Sucht im Internet nach Informationen (DuckDuckGo) und gibt Titel, URL und Snippet zurück",
+            Req("query",         "Suchanfrage"),
+            Opt("max_results",   "Maximale Anzahl Ergebnisse (Standard: 5, max: 10)")),
 
         ToolDef("generate_image", "Generiert ein Bild mit Stable Diffusion (AUTOMATIC1111)",
             Req("prompt",          "Bildprompt auf Englisch, detailliert"),

@@ -31,6 +31,23 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2849.39" />
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.11" />
     <PackageReference Include="System.Speech" Version="9.0.0" />
+    <!-- Logging -->
+    <PackageReference Include="Serilog" Version="4.2.0" />
+    <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+    <PackageReference Include="Serilog.Sinks.SQLite" Version="6.0.0" />
+    <PackageReference Include="Serilog.Enrichers.Thread" Version="4.0.0" />
+    <!-- Resilience -->
+    <PackageReference Include="Polly" Version="8.5.2" />
+    <PackageReference Include="Polly.Extensions.Http" Version="3.0.0" />
+    <!-- Modern WPF UI (Windows 11 Fluent) -->
+    <PackageReference Include="WPF-UI" Version="4.0.2" />
+    <!-- Token counting (MIT — Microsoft, 2024) -->
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="0.22.0" />
+    <!-- Audio pipeline — better audio capture + processing (MIT) -->
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- Whisper.net — offline STT, C# wrapper around whisper.cpp (MIT, 2024) -->
+    <PackageReference Include="Whisper.net" Version="1.7.4" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.7.4" />
   </ItemGroup>
 
   <ItemGroup>
@@ -41,7 +58,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="Assets\companion_viewer.html" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest">
+      <Link>Assets\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </Content>
     <!-- Unity 3D companion — built separately via Unity Editor (Gustavos → Build Companion) -->
     <Content Include="UnityPlayer\**" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true">
       <Link>UnityPlayer\%(RecursiveDir)%(Filename)%(Extension)</Link>

@@ -1,0 +1,88 @@
+═══════════════════════════════════════════════════════════════
+  GustavosCompanion — DAZ Genesis 9 Charakter Setup
+  Ziel: 100% fotorealistisch + vollständige Anatomie
+═══════════════════════════════════════════════════════════════
+
+SCHRITT 1 — DAZ Studio 4 installieren (KOSTENLOS)
+──────────────────────────────────────────────────
+1. Gehe zu: https://www.daz3d.com/get_studio
+2. Erstelle einen kostenlosen Account
+3. Lade den DAZ Install Manager herunter und installiere ihn
+4. Im Install Manager: "DAZ Studio 4" installieren
+5. Kostenlose Starter-Inhalte installieren (automatisch angeboten):
+   - Genesis 9 Starter Essentials (Basis-Körper, kostenlos)
+   - Victoria 9 Starter Essentials (weibliche Base, kostenlos)
+
+SCHRITT 2 — Anatomie-Morphs holen (KOSTENLOS)
+───────────────────────────────────────────────
+Option A (empfohlen): Renderosity Free Stuff
+  - https://www.renderosity.com/freestuff/
+  - Suche: "Genesis 9 anatomy" oder "G9 anatomical"
+  - Lade freie Anatomie-Morphs herunter (.duf oder .zip)
+  - In DAZ Studio: Inhalte → Bibliothek → installieren
+
+Option B: MakeHuman (komplett Open Source, AGPL)
+  - https://www.makehumancommunity.org/
+  - Charakter erstellen, Anatomie-Toggle aktivieren
+  - Als FBX exportieren → direkt in Unity importieren (Schritt 4)
+
+Option C: Blender + Manuel Bastioni Lab (AGPL)
+  - Blender + MB-Lab Plugin: anatomisch korrekte Charaktere
+  - Export als FBX
+
+SCHRITT 3 — Charakter in DAZ Studio erstellen
+───────────────────────────────────────────────
+1. DAZ Studio öffnen
+2. Szene → Genesis 9 (weiblich) hinzufügen
+3. Anatomie-Morphs aus Schritt 2 anwenden (Parameter-Reiter)
+4. Körperproportionen anpassen (Brüste, Hüften, etc.)
+5. Hautmaterial: Iray Uber-Shader (photorealistisch)
+6. Optional: Haare aus dem kostenlosen Content hinzufügen
+
+SCHRITT 4 — Daz to Unity Bridge (KOSTENLOS, offiziell)
+───────────────────────────────────────────────────────
+1. GitHub: https://github.com/daz3d/daz-to-unity-bridge
+2. Lade das Plugin-Release herunter (DazToUnity.zip)
+3. In DAZ Studio: Edit → Preferences → Install Manager
+   → Installiere DazToUnity.zip
+4. In DAZ Studio mit Charakter in der Szene:
+   File → Export → Send to Unity
+5. Wähle "Genesis 9" als Figur
+6. Export-Pfad: DEN UNITY ASSETS ORDNER wählen
+7. Klicke "Accept"
+
+SCHRITT 5 — In Unity importieren
+──────────────────────────────────
+1. Unity öffnet sich automatisch und importiert den Charakter
+2. Im Project-Fenster: Assets/Daz3D/[CharName]/
+3. Klicke auf das FBX → Inspector → Rig → Humanoid → Apply
+4. Erstelle ein Prefab: Character GameObject → Project ziehen
+5. Kopiere das Prefab nach:
+   Assets/StreamingAssets/YukiDaz/yuki_genesis9.prefab
+
+SCHRITT 6 — HDRP für Fotorealismus (optional aber empfohlen)
+─────────────────────────────────────────────────────────────
+1. Unity Package Manager → suche "HDRP"
+2. Installiere "High Definition RP"
+3. Edit → Render Pipeline → Upgrade Project to HDRP
+4. Window → Package Manager → suche "Digital Human"
+   → installiere "Digital Human Sample" (kostenlos)
+5. Die DAZ Iray-Materialien werden automatisch konvertiert
+
+SCHRITT 7 — Testen
+────────────────────
+Starte GustavosCompanion.exe — der DAZ-Charakter wird automatisch
+geladen wenn ein Prefab in StreamingAssets/YukiDaz/ liegt.
+Das WPF-Programm sendet dann automatisch alle Befehle an den
+Genesis-9-Charakter statt an die VRM-Figur.
+
+BODY MORPHS via Chat
+─────────────────────
+Die AI kann Körpermorphs direkt per Chat steuern:
+  [MORPH: {"BreastSize":0.8, "HipWidth":0.7, "WaistSize":0.4}]
+Dies funktioniert mit allen DAZ Genesis 9 BlendShape-Namen.
+
+═══════════════════════════════════════════════════════════════
+  WICHTIG: Diese Datei liegt in Assets/StreamingAssets/YukiDaz/
+  Platziere hier dein fertiges Charakter-Bundle/Prefab.
+═══════════════════════════════════════════════════════════════

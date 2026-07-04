@@ -1,4 +1,5 @@
 using Newtonsoft.Json;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -69,6 +70,9 @@ public sealed class UnityBridge : IDisposable
     StreamWriter?          _writer;
     Thread?                _readerThread;
     bool                   _disposed;
+
+    // Pending ack tracking: msgId → TaskCompletionSource
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pending = new();
 
     public event Action?         Ready;
     public event Action<string>? MessageReceived;
@@ -179,7 +183,20 @@ public sealed class UnityBridge : IDisposable
         if (_unityHwnd != IntPtr.Zero) ShowWindow(_unityHwnd, visible ? SW_SHOW : SW_HIDE);
     }
 
+    // ── DAZ character loading ─────────────────────────────────────────────
+
+    /// Load a DAZ Genesis 9 character by prefab name or path.
+    /// Path can be: a prefab name in Resources, or full path to an AssetBundle.
+    public void LoadDazCharacter(string pathOrName)
+        => Send(new { cmd = "loadDaz", path = pathOrName });
+
+    /// Load a VRM file (legacy / fallback path).
+    public void LoadVrm(string path)
+        => Send(new { cmd = "loadVrm", path });
+
     // ── Send commands ─────────────────────────────────────────────────────
+
+    /// Fire-and-forget send (existing behavior, used by most callers).
     public void Send(object cmd)
     {
         if (_writer == null || _disposed) return;
@@ -194,6 +211,38 @@ public sealed class UnityBridge : IDisposable
         catch { }
     }
 
+    /// Sends a command with a unique msgId and waits for Unity to send back {"ack":"<msgId>"}.
+    /// Times out after <paramref name="timeoutMs"/> ms and returns false — never throws.
+    /// Use for commands where delivery matters (outfit change, scene load, etc.).
+    public async Task<bool> SendAndWaitAckAsync(object cmd, int timeoutMs = 5_000)
+    {
+        if (_writer == null || _disposed) return false;
+
+        var msgId = Guid.NewGuid().ToString("N")[..12];
+        var tcs   = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[msgId] = tcs;
+
+        try
+        {
+            // Wrap the command with a msgId field
+            var json = JsonConvert.SerializeObject(cmd);
+            var node = Newtonsoft.Json.Linq.JObject.Parse(json);
+            node["msgId"] = msgId;
+            _writer.WriteLine(node.ToString(Formatting.None));
+        }
+        catch
+        {
+            _pending.TryRemove(msgId, out _);
+            return false;
+        }
+
+        // Wait for ack or timeout
+        using var cts = new CancellationTokenSource(timeoutMs);
+        cts.Token.Register(() => tcs.TrySetResult(false));
+
+        return await tcs.Task;
+    }
+
     // ── Read loop ─────────────────────────────────────────────────────────
     void ReadLoop()
     {
@@ -206,10 +255,23 @@ public sealed class UnityBridge : IDisposable
                 var line = reader.ReadLine();
                 if (line == null) break;
 
+                // Handle ack inline (reader thread — no UI dispatch needed)
+                if (line.Contains("\"ack\""))
+                {
+                    try
+                    {
+                        var obj = Newtonsoft.Json.Linq.JObject.Parse(line);
+                        var ackId = obj["ack"]?.ToString();
+                        if (ackId != null && _pending.TryRemove(ackId, out var tcs2))
+                            tcs2.TrySetResult(true);
+                        continue;
+                    }
+                    catch { /* fall through to MessageReceived */ }
+                }
+
                 // BeginInvoke: non-blocking, reader thread never waits for UI
                 System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
                 {
-                    // Robust check: look for event:ready in parsed JSON, not substring match
                     bool isReady = line.Contains("\"event\"") && line.Contains("\"ready\"");
                     if (isReady) { IsReady = true; Ready?.Invoke(); }
                     else MessageReceived?.Invoke(line);

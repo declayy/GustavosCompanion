@@ -28,6 +28,13 @@ public class BoneAnimator : MonoBehaviour
         _bones.Clear();
     }
 
+    /// Set a standard Humanoid Animator (for DAZ Genesis 9 characters).
+    public void SetAnimator(Animator animator)
+    {
+        _animator = animator;
+        _bones.Clear();
+    }
+
     /// Play a named pose, hold for <holdSeconds>, then return to rest.
     /// Checks LearnedPoseStore first (user-taught poses), then PoseLibrary (built-ins).
     public void PlayPose(string name, float holdSeconds = 1.5f)
@@ -60,6 +67,40 @@ public class BoneAnimator : MonoBehaviour
         }
 
         _returnCoroutine = StartCoroutine(AutoReturn(holdSeconds + maxBlend));
+    }
+
+    /// Play an inline pose from [MOTION:] interpreter — bone dict without library lookup.
+    /// bones: JObject with "BoneName": [x, y, z, blend] arrays.
+    public void PlayInlinePose(Newtonsoft.Json.Linq.JObject bones, float holdSeconds = 3.0f)
+    {
+        if (_animator == null) return;
+        if (_returnCoroutine != null) StopCoroutine(_returnCoroutine);
+
+        _bones.Clear();
+        float maxBlend = 0f;
+        foreach (var prop in bones)
+        {
+            if (prop.Value is not Newtonsoft.Json.Linq.JArray arr || arr.Count < 4) continue;
+
+            float ex    = arr[0] != null ? (float)arr[0] : 0f;
+            float ey    = arr[1] != null ? (float)arr[1] : 0f;
+            float ez    = arr[2] != null ? (float)arr[2] : 0f;
+            float blend = Mathf.Max(0.05f, arr[3] != null ? (float)arr[3] : 0.5f);
+
+            if (System.Enum.TryParse<HumanBodyBones>(prop.Key, true, out var bone)
+                && bone != HumanBodyBones.LastBone)
+            {
+                _bones[bone] = new BoneEntry
+                {
+                    Target = Quaternion.Euler(ex, ey, ez),
+                    State  = BoneState.Posing,
+                    Speed  = 1f / blend,
+                };
+                if (blend > maxBlend) maxBlend = blend;
+            }
+        }
+        if (_bones.Count > 0)
+            _returnCoroutine = StartCoroutine(AutoReturn(holdSeconds + maxBlend));
     }
 
     IEnumerator AutoReturn(float delay)

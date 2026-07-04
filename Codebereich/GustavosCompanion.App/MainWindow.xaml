@@ -204,10 +204,10 @@
 
             <!-- ═══ CONTENT ═══ -->
             <Grid Grid.Row="1">
-                <!-- Chat view (visible when neither Settings nor Gallery is active) -->
+                <!-- Chat view — also visible when character editor is open (Unity shows through) -->
                 <views:ChatView x:Name="ChatViewControl"
                                 DataContext="{Binding}"
-                                Visibility="{Binding IsOnChatTab, Converter={StaticResource BoolToVis}}"/>
+                                Visibility="{Binding ShowChatBackground, Converter={StaticResource BoolToVis}}"/>
 
                 <!-- Settings view -->
                 <views:SettingsView x:Name="SettingsViewControl"
@@ -218,9 +218,9 @@
                 <views:GalleryView x:Name="GalleryViewControl"
                                    Visibility="{Binding ShowGallery, Converter={StaticResource BoolToVis}}"/>
 
-                <!-- Character Editor (full-screen, on top) -->
-                <controls:CharacterEditor3D x:Name="CharacterEditorControl"
-                                            Visibility="{Binding ShowCharacterEditor, Converter={StaticResource BoolToVis}}"/>
+                <!-- Character Creator (overlays right side; Unity stays visible on left) -->
+                <controls:CharacterCreatorPanel x:Name="CharacterEditorControl"
+                                               Visibility="{Binding ShowCharacterEditor, Converter={StaticResource BoolToVis}}"/>
             </Grid>
         </Grid>
     </Border>

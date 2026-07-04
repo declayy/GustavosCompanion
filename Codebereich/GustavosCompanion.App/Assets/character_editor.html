@@ -37,6 +37,10 @@
     position:absolute; bottom:12px; left:0; right:0; text-align:center;
     font-size:10px; color:#4A4870; pointer-events:none;
   }
+  .vp-vrm-name {
+    position:absolute; top:12px; left:0; right:0; text-align:center;
+    font-size:11px; color:#7C3AED; pointer-events:none; opacity:0.7;
+  }
 
   /* Right: Panel */
   #panel {
@@ -51,7 +55,8 @@
     border-bottom:1px solid #1E1E2E;
     flex-shrink:0;
   }
-  #panel-title { font-size:14px; font-weight:700; color:#A78BFA; margin-bottom:12px; }
+  #panel-title { font-size:14px; font-weight:700; color:#A78BFA; margin-bottom:4px; }
+  #panel-subtitle { font-size:10px; color:#4A4870; margin-bottom:12px; }
 
   /* VRM picker row */
   #vrm-row { display:flex; gap:6px; margin-bottom:12px; align-items:center; }
@@ -182,12 +187,12 @@
   <div id="viewport">
     <div id="vp-loading">
       <div style="font-size:32px;opacity:0.3">🎭</div>
-      <div id="vp-loading-text">Initialisiere 3D...</div>
+      <div id="vp-loading-text">Lade...</div>
       <div id="vp-progress"><div id="vp-bar"></div></div>
     </div>
     <div id="vp-placeholder" class="hidden">
-      <div id="vp-placeholder-icon">🎭</div>
-      <div id="vp-placeholder-text">Kein VRM Modell geladen<br/>Wähle eine .vrm Datei oben rechts</div>
+      <div id="vp-placeholder-icon">✦</div>
+      <div id="vp-placeholder-text">3D-Vorschau läuft im Unity-Fenster<br/>Passe deinen Charakter rechts an</div>
     </div>
     <div id="vp-hint">Linke Maustaste drehen · Rechte/Scrollen zoomen · Mittlere verschieben</div>
   </div>
@@ -196,10 +201,11 @@
   <div id="panel">
     <div id="panel-header">
       <div id="panel-title">✦ Charakter Editor</div>
+      <div id="panel-subtitle">Passe deinen Companion an</div>
 
-      <!-- VRM file picker row -->
+      <!-- VRM file picker row (hidden in creation mode) -->
       <div id="vrm-row">
-        <div id="vrm-path">Kein Modell</div>
+        <div id="vrm-path">Lade Modell…</div>
         <button class="btn-ghost" onclick="requestVrmPick()">VRM wählen</button>
       </div>
 
@@ -314,7 +320,7 @@
     <!-- Footer -->
     <div id="panel-footer">
       <button class="btn-reset" onclick="resetAll()">↺ Reset</button>
-      <button class="btn-save" onclick="saveConfig()">💾 Speichern</button>
+      <button class="btn-save" id="btn-main-action" onclick="mainAction()">💾 Speichern</button>
     </div>
   </div><!-- /panel -->
 </div><!-- /root -->
@@ -322,67 +328,11 @@
 <div id="toast"></div>
 
 <!-- ════════════════════════════════════════════════════ -->
-<!--  Three.js + VRM                                     -->
+<!--  Character editor logic (Unity handles 3D render)   -->
 <!-- ════════════════════════════════════════════════════ -->
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.168.0/examples/jsm/",
-    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.1.0/lib/three-vrm.module.js"
-  }
-}
-</script>
+<script>
 
-<script type="module">
-import * as THREE from 'three';
-import { GLTFLoader }    from 'three/addons/loaders/GLTFLoader.js';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-
-// ─── Scene setup ──────────────────────────────────────
-const viewport = document.getElementById('viewport');
-
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-renderer.setClearColor(0x0A0A10, 1);
-renderer.setPixelRatio(window.devicePixelRatio);
-renderer.setSize(viewport.clientWidth, viewport.clientHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-viewport.appendChild(renderer.domElement);
-
-const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x0A0A10, 8, 18);
-
-const camera = new THREE.PerspectiveCamera(28, viewport.clientWidth / viewport.clientHeight, 0.1, 100);
-camera.position.set(0, 1.35, 3.4);
-
-// Studio lights
-const key = new THREE.DirectionalLight(0xfff5ee, 1.3);
-key.position.set(2, 4, 3); key.castShadow = true;
-key.shadow.mapSize.set(1024, 1024);
-scene.add(key);
-
-scene.add(Object.assign(new THREE.DirectionalLight(0xA78BFA, 0.5), { position: new THREE.Vector3(-2, 2, -1) }));
-scene.add(Object.assign(new THREE.DirectionalLight(0x06B6D4, 0.5), { position: new THREE.Vector3(0, 2, -4) }));
-scene.add(new THREE.AmbientLight(0x9B99C4, 0.25));
-
-// Floor grid
-const grid = new THREE.GridHelper(6, 20, 0x1A1A2E, 0x1A1A2E);
-grid.position.y = 0;
-scene.add(grid);
-
-// Orbit controls
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 1.0, 0);
-controls.enableDamping = true;
-controls.dampingFactor = 0.06;
-controls.minDistance = 0.4;
-controls.maxDistance = 10;
-controls.update();
-
-// ─── VRM state ────────────────────────────────────────
-let vrm = null;
+// ─── State ────────────────────────────────────────────
 let currentConfig = {
   vrmPath: '',
   morphs:    {},
@@ -395,135 +345,59 @@ let currentConfig = {
   parts: { hairStyle: -1, top: -1, bottom: -1 }
 };
 
-// ─── VRM loader ───────────────────────────────────────
-const loader = new GLTFLoader();
-loader.register(p => new VRMLoaderPlugin(p));
-
+// ─── VRM loader stub (Unity handles actual rendering) ─
 function loadVrm(url, path) {
-  setLoading(true, 0);
+  setLoading(false);
   setPlaceholder(false);
-  if (vrm) { scene.remove(vrm.scene); VRMUtils.deepDispose(vrm.scene); vrm = null; }
-
-  loader.load(url,
-    gltf => {
-      const loaded = gltf.userData.vrm;
-      VRMUtils.rotateVRM0(loaded);
-      scene.add(loaded.scene);
-      vrm = loaded;
-
-      // Fit camera
-      const box = new THREE.Box3().setFromObject(loaded.scene);
-      const h   = box.max.y - box.min.y;
-      controls.target.set(0, box.min.y + h * 0.55, 0);
-      camera.position.set(0, box.min.y + h * 0.55, h * 1.9);
-      controls.update();
-
-      grid.position.y = box.min.y;
-
-      setLoading(false);
-      currentConfig.vrmPath = path;
-      document.getElementById('vrm-path').textContent = path.split(/[\\/]/).pop();
-
-      // Scan morphs and build UI
-      scanAndBuildMorphUI(loaded);
-
-      // Apply current config
-      applyAllMaterials();
-    },
-    p => setLoading(true, p.total > 0 ? p.loaded/p.total*100 : 50),
-    err => { console.error(err); setLoading(false); setPlaceholder(true); }
-  );
-}
-
-// ─── Morph UI builder ─────────────────────────────────
-// Groups known VRM expression names into face/body categories
-const FACE_GROUPS = {
-  'Augenform': ['eyeSquint','eyeRelaxed','relaxed'],
-  'Augengröße': ['eyeWide','lookUp','lookDown'],
-  'Augenbrauen': ['browInner','browOuter','browDown','browUp'],
-  'Mund/Kiefer': ['jawOpen','mouthSmile','mouthFrown','aa','ih','ou','ee','oh'],
-  'Wangen/Nase': ['cheekPuff','noseSneer'],
-  'Gesichtsform': ['happy','angry','sad','surprised','fun'],
-};
-const BODY_GROUPS = {
-  'Körperbau': ['bodyHeight','bodyWeight','muscular','thin'],
-  'Brust': ['bustSize','bustShape'],
-  'Hüfte': ['hipWidth','legLength'],
-  'Schultern': ['shoulderWidth'],
-};
-const IGNORE_MORPHS = new Set(['neutral','blink','blinkLeft','blinkRight']);
-
-function scanAndBuildMorphUI(loaded) {
-  const allExpressions = [];
-  if (loaded.expressionManager) {
-    for (const [name] of loaded.expressionManager.expressionMap) {
-      if (!IGNORE_MORPHS.has(name)) allExpressions.push(name);
-    }
+  currentConfig.vrmPath = path;
+  const nameEl = document.getElementById('vrm-path');
+  if (nameEl) nameEl.textContent = path.split(/[\\/]/).pop();
+  // Show VRM name in viewport
+  const vp = document.getElementById('viewport');
+  if (vp) {
+    const lbl = vp.querySelector('.vp-vrm-name') ?? document.createElement('div');
+    lbl.className = 'vp-vrm-name';
+    lbl.textContent = path.split(/[\\/]/).pop();
+    vp.appendChild(lbl);
   }
-
-  // Also scan raw mesh morph targets
-  const rawMorphs = [];
-  loaded.scene.traverse(obj => {
-    if (obj.isMesh && obj.morphTargetDictionary) {
-      for (const name of Object.keys(obj.morphTargetDictionary)) {
-        if (!IGNORE_MORPHS.has(name) && !allExpressions.includes(name))
-          rawMorphs.push({ mesh: obj, name, idx: obj.morphTargetDictionary[name] });
-      }
-    }
-  });
-
-  buildMorphSliders('face-morphs', allExpressions, FACE_GROUPS, rawMorphs);
-  buildMorphSliders('body-morphs', [], BODY_GROUPS, rawMorphs);
+  // Notify morphs panel that no VRM data is available here
+  document.getElementById('face-morphs').innerHTML =
+    '<div class="notice">Morphs werden in Unity angezeigt.<br/>Verwende die Schieberegler — die Änderungen werden live übertragen.</div>';
+  document.getElementById('body-morphs').innerHTML =
+    '<div class="notice">Körper-Morphs werden in Unity angezeigt.</div>';
 }
 
-function buildMorphSliders(containerId, expressions, groupDefs, rawMorphs) {
+// ─── Morph sliders (static list — Unity applies values) ─
+const FACE_MORPHS = [
+  { group: 'Augenform',   names: ['eyeSquint','eyeRelaxed','relaxed'] },
+  { group: 'Augengröße',  names: ['eyeWide','lookUp','lookDown'] },
+  { group: 'Augenbrauen', names: ['browInnerUp','browOuterUpLeft','browDownLeft'] },
+  { group: 'Mund/Kiefer', names: ['jawOpen','mouthSmileLeft','aa','ih','ou','ee','oh'] },
+  { group: 'Gesichtsform',names: ['happy','angry','sad','surprised'] },
+];
+const BODY_MORPHS = [
+  { group: 'Körperbau',   names: ['bodyHeight','muscular','thin'] },
+  { group: 'Brust',       names: ['bustSize','bustShape'] },
+  { group: 'Hüfte',       names: ['hipWidth','legLength'] },
+  { group: 'Schultern',   names: ['shoulderWidth'] },
+];
+
+function buildStaticMorphSliders(containerId, groups) {
   const container = document.getElementById(containerId);
   container.innerHTML = '';
-  let built = 0;
-
-  // Expression-manager morphs (grouped)
-  for (const [groupLabel, keys] of Object.entries(groupDefs)) {
-    const found = expressions.filter(e => keys.some(k => e.toLowerCase().includes(k.toLowerCase())));
-    if (found.length === 0) continue;
-
+  for (const { group, names } of groups) {
     const title = document.createElement('div');
-    title.className = 'section-title'; title.textContent = groupLabel;
+    title.className = 'section-title';
+    title.textContent = group;
     container.appendChild(title);
-    found.forEach(name => { container.appendChild(makeExpressionSlider(name)); built++; });
-  }
-
-  // Unknown expressions (not in any group)
-  const knownKeys = Object.values(groupDefs).flat();
-  const unknown = expressions.filter(e => !knownKeys.some(k => e.toLowerCase().includes(k.toLowerCase())));
-  if (unknown.length) {
-    const title = document.createElement('div');
-    title.className = 'section-title'; title.textContent = 'Weitere Ausdrücke';
-    container.appendChild(title);
-    unknown.forEach(name => { container.appendChild(makeExpressionSlider(name)); built++; });
-  }
-
-  // Raw mesh morphs (not in expression manager)
-  if (containerId === 'body-morphs' && rawMorphs.length) {
-    const bodyRaw = rawMorphs.filter(m => {
-      const ln = m.name.toLowerCase();
-      return ['body','chest','hip','leg','shoulder','waist','bust','height','weight'].some(k => ln.includes(k));
-    });
-    if (bodyRaw.length) {
-      const title = document.createElement('div');
-      title.className = 'section-title'; title.textContent = 'Mesh-Morphs (Körper)';
-      container.appendChild(title);
-      bodyRaw.forEach(m => { container.appendChild(makeRawMorphSlider(m)); built++; });
-    }
-  }
-
-  if (built === 0) {
-    container.innerHTML = '<div class="notice">Dieses VRM hat keine Morphs in dieser Kategorie.<br/>VRoid Studio Modelle haben 100+ Morphs.</div>';
+    names.forEach(name => container.appendChild(makeMorphSlider(name)));
   }
 }
 
-function makeExpressionSlider(name) {
+function makeMorphSlider(name) {
   const cur = currentConfig.morphs[name] ?? 0;
-  const row = document.createElement('div'); row.className = 'slider-row';
+  const row = document.createElement('div');
+  row.className = 'slider-row';
   const label = formatMorphName(name);
   row.innerHTML = `
     <div class="slider-label">
@@ -535,26 +409,7 @@ function makeExpressionSlider(name) {
     const v = parseFloat(e.target.value);
     document.getElementById('sv-' + name).textContent = v.toFixed(2);
     currentConfig.morphs[name] = v;
-    vrm?.expressionManager?.setValue(name, v);
-  });
-  return row;
-}
-
-function makeRawMorphSlider(morph) {
-  const cur = currentConfig.morphs['_raw_' + morph.name] ?? 0;
-  const row = document.createElement('div'); row.className = 'slider-row';
-  row.innerHTML = `
-    <div class="slider-label">
-      <span>${formatMorphName(morph.name)}</span>
-      <span class="slider-val" id="sv-raw-${morph.name}">${cur.toFixed(2)}</span>
-    </div>
-    <input type="range" min="0" max="1" step="0.01" value="${cur}"/>`;
-  row.querySelector('input').addEventListener('input', e => {
-    const v = parseFloat(e.target.value);
-    document.getElementById('sv-raw-' + morph.name).textContent = v.toFixed(2);
-    currentConfig.morphs['_raw_' + morph.name] = v;
-    if (morph.mesh.morphTargetInfluences)
-      morph.mesh.morphTargetInfluences[morph.idx] = v;
+    postToHost({ cmd: 'setMorph', name, value: v });
   });
   return row;
 }
@@ -567,45 +422,13 @@ function formatMorphName(name) {
     .trim();
 }
 
-// ─── Material color application ───────────────────────
-// Named material keyword matching (best-effort for common VRM naming)
-const MAT_RULES = {
-  skin:   ['skin','body','face','head'],
-  hair:   ['hair','hairs'],
-  eye:    ['eye','iris','pupil'],
-  brow:   ['eyebrow','brow'],
-  clothA: ['cloth','outfit','top','skirt','shirt','dress','jacket'],
-  clothB: ['inner','accento','trim','ribbon'],
-  lip:    ['lip','mouth'],
-  blush:  ['blush','cheek','rouge'],
-};
-
+// ─── Material color (stored in config, sent to Unity) ─
 function applyMaterialColor(key, hex) {
-  if (!vrm) return;
   currentConfig.materials[key] = hex;
-  const color = new THREE.Color(hex);
-  const keywords = MAT_RULES[key] ?? [];
-
-  vrm.scene.traverse(obj => {
-    if (!obj.isMesh) return;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    mats.forEach(mat => {
-      if (!mat) return;
-      const mn = (mat.name ?? '').toLowerCase();
-      if (keywords.some(k => mn.includes(k))) {
-        if (mat.color) mat.color.set(color);
-        mat.needsUpdate = true;
-      }
-    });
-  });
+  postToHost({ cmd: 'setMaterialColor', key, hex });
 }
 
 window.onColorChange = (key, hex) => applyMaterialColor(key, hex);
-
-function applyAllMaterials() {
-  for (const [k, v] of Object.entries(currentConfig.materials))
-    applyMaterialColor(k, v);
-}
 
 // ─── Hair part grid (populated from bridge) ───────────
 const HAIR_ICONS  = ['💇','✂️','🌸','⭐','💜','🌙','🌊','🔥','🌿','💎'];
@@ -660,11 +483,11 @@ function selectPart(type, index, file, grid) {
 // ─── Hair physics ─────────────────────────────────────
 window.onHairPhysics = v => {
   document.getElementById('val-hair-spring').textContent = parseFloat(v).toFixed(2);
-  if (!vrm) return;
-  vrm.springBoneManager?.joints.forEach(j => { j.settings.stiffness *= parseFloat(v); });
+  postToHost({ cmd: 'setHairPhysics', value: parseFloat(v) });
 };
 window.onHairStiffness = v => {
   document.getElementById('val-hair-stiff').textContent = parseFloat(v).toFixed(2);
+  postToHost({ cmd: 'setHairStiffness', value: parseFloat(v) });
 };
 
 // ─── Reset ────────────────────────────────────────────
@@ -677,27 +500,42 @@ window.resetAll = () => {
     clothA:'#1E1B4B', clothB:'#A78BFA'
   };
 
-  // Reset color pickers
   for (const [k, v] of Object.entries(currentConfig.materials)) {
     const el = document.getElementById('col-' + k.replace(/([A-Z])/g, m => '-' + m.toLowerCase()));
     if (el) el.value = v;
     applyMaterialColor(k, v);
   }
 
-  // Reset all sliders
   document.querySelectorAll('input[type="range"]').forEach(r => {
     r.value = 0;
     r.dispatchEvent(new Event('input'));
   });
 
-  if (vrm?.expressionManager) vrm.expressionManager.reset();
   toast('Zurückgesetzt');
 };
 
-// ─── Save ─────────────────────────────────────────────
-window.saveConfig = () => {
-  postToHost({ cmd: 'saveConfig', config: currentConfig });
-  toast('Gespeichert ✓');
+// ─── Creation mode ────────────────────────────────────
+let _creationMode = false;
+
+function applyCreationMode() {
+  _creationMode = true;
+  document.getElementById('panel-title').textContent = '✦ Companion erstellen';
+  document.getElementById('panel-subtitle').textContent = 'Gestalte deinen Charakter — du kannst ihn später jederzeit ändern.';
+  document.getElementById('vrm-row').style.display = 'none';
+  const btn = document.getElementById('btn-main-action');
+  btn.textContent = '✓ Fertig — Los geht\'s';
+  btn.style.background = 'linear-gradient(135deg,#059669,#047857)';
+}
+
+// ─── Main action (save or complete creation) ──────────
+window.mainAction = () => {
+  if (_creationMode) {
+    postToHost({ cmd: 'creationComplete', config: currentConfig });
+    toast('Charakter gespeichert ✓');
+  } else {
+    postToHost({ cmd: 'saveConfig', config: currentConfig });
+    toast('Gespeichert ✓');
+  }
 };
 
 // ─── VRM pick request ─────────────────────────────────
@@ -748,6 +586,9 @@ window.chrome?.webview?.addEventListener('message', e => {
   try { msg = JSON.parse(e.data); } catch { return; }
 
   switch (msg.cmd) {
+    case 'enterCreationMode':
+      applyCreationMode();
+      break;
     case 'loadVrm':
       loadVrm(msg.url, msg.path);
       break;
@@ -768,34 +609,9 @@ window.chrome?.webview?.addEventListener('message', e => {
   }
 });
 
-// ─── Idle animation ───────────────────────────────────
-let breathPhase = 0;
-const clock = new THREE.Clock();
-
-(function loop() {
-  requestAnimationFrame(loop);
-  const dt = Math.min(clock.getDelta(), 0.05);
-  breathPhase += dt * 0.8;
-
-  if (vrm) {
-    const chest = vrm.humanoid?.getNormalizedBoneNode('chest') ?? vrm.humanoid?.getNormalizedBoneNode('upperChest');
-    if (chest) chest.rotation.x = Math.sin(breathPhase) * 0.003;
-    vrm.update(dt);
-  }
-
-  controls.update();
-  renderer.render(scene, camera);
-})();
-
-// ─── Resize ───────────────────────────────────────────
-window.addEventListener('resize', () => {
-  const w = viewport.clientWidth, h = viewport.clientHeight;
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
-});
-
-// Signal ready
+// ─── Init ─────────────────────────────────────────────
+buildStaticMorphSliders('face-morphs', FACE_MORPHS);
+buildStaticMorphSliders('body-morphs', BODY_MORPHS);
 setLoading(false);
 setPlaceholder(true);
 postToHost({ event: 'editorReady' });

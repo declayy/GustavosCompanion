@@ -15,12 +15,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly SettingsService         _settingsSvc;
     private readonly ImageGenerationService  _imageGen = new();
     private readonly VoiceService            _voiceSvc = new();
+    private readonly EdgeTtsService          _edgeTts  = new();
+    private readonly PiperTtsService         _piperTts = new();
     private readonly ChatHistoryService      _chatHistory = new();
     private readonly MicrophoneInputService  _mic = new();
+    // Whisper STT: higher accuracy offline STT, initialized lazily when Settings.UseWhisperStt=true
+    private readonly WhisperSttService       _whisper = new();
     public  readonly CharacterService        CharSvc;
     public  readonly MemoryService           Memory = new();
     public  readonly EmbeddingService        EmbeddingSvc = new();
     public  readonly BrainService            Brain;          // long-term semantic memory
+    public  readonly DocumentRagService      Rag;            // document RAG pipeline
     private string                           _brainRecallBlock = string.Empty;
     private readonly FileSystemTools         _fsTools = new();
     public  readonly DatabaseService         Db = new();
@@ -30,6 +35,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public  readonly TeachService            Teach    = new();
     public  readonly NoteService             Notes    = new();
     public  readonly QuickReactionService    QuickReactions = new();
+    public  readonly CompanionToolService    Tools;
+    public  readonly LoreboookService        Lorebook = new();
 
     // Strips <think>...</think> reasoning blocks (deepseek-r1, QwQ, etc.) from visible output
     private static readonly Regex _thinkTagPattern =
@@ -44,7 +51,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     // Strips all command markers from displayed message text
     private static readonly Regex _commandMarkersPattern =
-        new(@"\[(BACKGROUND|NEWPOSE|APPEARANCE|OUTFIT|POSE|SAVESCENE|BGIMAGE|EMOTION):[^\]]*\]\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        new(@"\[(BACKGROUND|NEWPOSE|APPEARANCE|OUTFIT|POSE|SAVESCENE|BGIMAGE|EMOTION|MORPH|MOTION):[^\]]*\]\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // [EMOTION: happy] — AI can explicitly set emotion for precise facial expression control
     private static readonly Regex _emotionMarker =
@@ -82,6 +89,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private static readonly Regex _saveSceneMarker =
         new(@"\[SAVESCENE:\s*([^\]]{2,60})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    // [MORPH: bustSize=0.8, hipWidth=0.6, waistSize=0.4] — runtime body blend shape changes
+    private static readonly Regex _morphMarker =
+        new(@"\[MORPH:\s*([^\]]{3,300})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // [MOTION: sie hebt das linke Knie, lehnt den Oberkörper zurück] — natural language → qwen3 → bone JSON
+    private static readonly Regex _motionMarker =
+        new(@"\[MOTION:\s*([^\]]{5,400})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public ObservableCollection<ChatMessage> Messages { get; } = [];
 
     [ObservableProperty] private CompanionSettings _settings;
@@ -93,13 +108,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsOnChatTab))]
+    [NotifyPropertyChangedFor(nameof(ShowChatBackground))]
     private bool _showSettings;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsOnChatTab))]
+    [NotifyPropertyChangedFor(nameof(ShowChatBackground))]
     private bool _showGallery;
 
-    [ObservableProperty] private bool              _showCharacterEditor;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowChatBackground))]
+    private bool _showCharacterEditor;
+    [ObservableProperty] private bool              _isCreationMode;
     [ObservableProperty] private string            _statusText      = "Verbinde...";
     [ObservableProperty] private CharacterConfig?  _characterConfig;
     [ObservableProperty] private bool              _isAlwaysOnTop;
@@ -109,6 +129,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool              _showSearch;
     [ObservableProperty] private bool              _showQuickReactions;
     [ObservableProperty] private Services.ConversationMood _currentConversationMood = Services.ConversationMood.Casual;
+    private int _moodHoldTurns; // hysteresis: mood must be detected N consecutive turns before switching
     [ObservableProperty] private double _contextUsagePercent;    // 0.0 – 100.0
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(FilteredMessages))]
@@ -255,8 +276,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void DecreaseOpacity() => WindowOpacity = Math.Max(0.3, Math.Round(WindowOpacity - 0.1, 1));
 
-    /// True when neither Settings nor Gallery tab is active.
+    /// True when neither Settings nor Gallery tab is active (Unity must always be visible).
     public bool IsOnChatTab => !ShowSettings && !ShowGallery;
+
+    /// Unity panel is visible whenever we're on chat tab OR showing character editor (so Unity shows behind the creator).
+    public bool ShowChatBackground => IsOnChatTab || ShowCharacterEditor;
 
     private CancellationTokenSource? _streamCts;
     private ChatMessage?              _currentStreamMessage;
@@ -448,12 +472,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _settings = settingsSvc.Load();
         ApplySettings();
         Db.Initialize(Settings.ModelName);
+
+        // Tool service: dispatches Qwen function calls to Unity via existing SendUnityCommand path
+        Tools = new CompanionToolService(SendUnityCommand, Db);
+        Tools.NotificationRequested += (title, body) =>
+            AppLogger.Log.Information("Notification: {Title} — {Body}", title, body);
         BuildSessionMemory();
 
         // Long-term semantic "brain" — SQLite + embeddings. Seed it once from existing JSON memories.
         Brain = new BrainService(EmbeddingSvc);
         Brain.Initialize();
         _ = Task.Run(() => Brain.ImportFactsAsync(Memory.GetEntries().Select(e => e.Fact).ToList()));
+        Rag = new DocumentRagService(EmbeddingSvc);
+        Rag.Initialize();
         // Restore persisted scene state
         _currentOutfitState = Settings.LastOutfitState;
         _currentBackground  = Settings.LastBackground;
@@ -479,6 +510,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         // Wire microphone input service (events fire on background thread)
         try { _mic.Initialize(); } catch { /* no audio device — voice features disabled */ }
+
+        // Initialize Whisper STT in background — downloads ~150 MB model on first run
+        _ = Task.Run(async () =>
+        {
+            await _whisper.InitializeAsync();
+            if (_whisper.IsAvailable)
+            {
+                // Mirror Whisper recognized text to the same pipeline as SAPI5
+                _whisper.TextRecognized += txt =>
+                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(txt))
+                        {
+                            InputText = txt.Trim();
+                        }
+                    });
+                AppLogger.ForVoice().Information("Whisper STT ready as high-accuracy voice option");
+            }
+        });
         _mic.ListeningStarted += () =>
             System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => IsListening = true);
         _mic.ListeningStopped += () =>
@@ -748,10 +798,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public void ApplySettings()
     {
-        _ollama.Configure(Settings.OllamaHost, Settings.ModelName);
-        EmbeddingSvc.Configure(Settings.OllamaHost);
+        _ollama.Configure(Settings.OllamaHost, Settings);
+        EmbeddingSvc.Configure(Settings.OllamaHost, Settings.EmbeddingModel);
         _imageGen.Configure(Settings.StableDiffusionHost);
         _voiceSvc.Configure(Settings.VoiceEnabled, Settings.VoiceName, Settings.VoiceRate, Settings.VoiceVolume);
+        _edgeTts.Configure(Settings.EdgeTtsVoice, Settings.EdgeTtsRate, Settings.EdgeTtsPitch);
+        _piperTts.Configure(Settings.PiperTtsVoice, Settings.PiperTtsSpeed);
+        if (Settings.UsePiperTts)
+            _ = _piperTts.InitializeAsync();
         _fsTools.WorkspaceRoot = string.IsNullOrWhiteSpace(Settings.WorkspacePath)
             ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             : Settings.WorkspacePath;
@@ -818,8 +872,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task CheckConnectionAsync()
     {
-        IsConnected = await _ollama.IsAvailableAsync();
-        StatusText  = IsConnected ? $"Bereit · {Settings.ModelName}" : "Ollama nicht erreichbar";
+        var connected = await _ollama.IsAvailableAsync();
+        var app = System.Windows.Application.Current;
+        if (app != null)
+            app.Dispatcher.Invoke(() =>
+            {
+                IsConnected = connected;
+                StatusText  = connected ? $"Bereit · {Settings.ModelName}" : "Ollama nicht erreichbar";
+            });
+        else
+        {
+            IsConnected = connected;
+            StatusText  = connected ? $"Bereit · {Settings.ModelName}" : "Ollama nicht erreichbar";
+        }
 
         // Auto-greet on first launch (no history, just connected)
         if (IsConnected && Messages.Count == 0 && !IsGenerating)
@@ -1154,6 +1219,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         AddMessage(ChatMessage.User(text));
         Db.LogMessage("user", text);
+        UpdateRelationship(text);
 
         var assistantMsg = ChatMessage.Assistant(string.Empty, streaming: true);
         AddMessage(assistantMsg);
@@ -1216,15 +1282,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// with a single system-level summary message. Non-fatal: errors are swallowed.
     private async Task CompressContextIfNeededAsync(CancellationToken ct)
     {
-        // Estimate tokens: ~4 chars per token
-        int totalChars = _agentHistory
-            .OfType<System.Text.Json.Nodes.JsonObject>()
-            .Sum(m => m["content"]?.GetValue<string>()?.Length ?? 0);
-
+        // Accurate token counting via Microsoft.ML.Tokenizers (falls back to char÷4 if offline)
+        int totalTokens    = TokenBudget.CountHistory(_agentHistory);
         int tokenThreshold = Math.Max(4_000, Settings.MaxContextTokens / 2);
         const int KeepLast = 8;
 
-        if (totalChars / 4 < tokenThreshold || _agentHistory.Count <= KeepLast) return;
+        if (totalTokens < tokenThreshold || _agentHistory.Count <= KeepLast) return;
 
         var prevStatus = StatusText;
         StatusText = "Kontext wird komprimiert…";
@@ -1256,12 +1319,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return string.Empty;
         try
         {
+            var sb = new System.Text.StringBuilder();
+
+            // Long-term semantic memories
             var facts = await Brain.RecallAsync(query, topK: 8);
-            if (facts.Count == 0) return string.Empty;
-            var sb = new System.Text.StringBuilder(
-                "RELEVANTE ERINNERUNGEN (passen genau zur aktuellen Nachricht — nutze sie):\n");
-            foreach (var f in facts) sb.Append("• ").AppendLine(f);
-            return sb.ToString();
+            if (facts.Count > 0)
+            {
+                sb.AppendLine("RELEVANTE ERINNERUNGEN (passen genau zur aktuellen Nachricht — nutze sie):");
+                foreach (var f in facts) sb.Append("• ").AppendLine(f);
+            }
+
+            // Document RAG chunks
+            if (Rag.Ready && Rag.ChunkCount > 0)
+            {
+                var chunks = await Rag.RecallAsync(query, topK: 4, minScore: 0.32f);
+                if (chunks.Count > 0)
+                {
+                    if (sb.Length > 0) sb.AppendLine();
+                    sb.AppendLine("RELEVANTE DOKUMENT-PASSAGEN (aus importierten Wissensquellen):");
+                    foreach (var c in chunks)
+                        sb.Append("▸ ").AppendLine(c.Length > 600 ? c[..600] + "…" : c);
+                }
+            }
+
+            return sb.ToString().Trim();
         }
         catch { return string.Empty; }
     }
@@ -1280,20 +1361,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     // ── Token-budget history trimmer ──────────────────────────────────────────
     // Trims oldest messages first while keeping at least the last 4 exchanges (8 msgs).
-    // Uses the ~4 chars/token heuristic. Always returns at least 2 messages.
+    // Uses cl100k token counting (via TokenBudget). Always keeps at least MinMessages.
     private static List<ChatMessage> TrimHistoryToTokenBudget(List<ChatMessage> history, int tokenBudget)
     {
         const int MinMessages = 4;
         if (history.Count <= MinMessages) return history;
 
-        int budget = tokenBudget * 4; // convert tokens to approx chars
-        int total  = history.Sum(m => m.Content.Length);
-        if (total <= budget) return history;
-
-        // Remove from the front (oldest) until we fit, keeping at least MinMessages
         var trimmed = new List<ChatMessage>(history);
-        while (trimmed.Count > MinMessages && trimmed.Sum(m => m.Content.Length) > budget)
+        int total   = trimmed.Sum(m => TokenBudget.Count(m.Content));
+        if (total <= tokenBudget) return trimmed;
+
+        // Remove oldest messages first until we fit, keeping at least MinMessages
+        while (trimmed.Count > MinMessages && total > tokenBudget)
+        {
+            total -= TokenBudget.Count(trimmed[0].Content);
             trimmed.RemoveAt(0);
+        }
 
         return trimmed;
     }
@@ -1321,6 +1404,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _brainRecallBlock = await BuildBrainRecallAsync(userMsg);
 
         var injectedPrompt = BuildSystemPrompt();
+        // Author's Notes: append to system prompt for streaming mode (deep-history injection
+        // only works in agent mode where we control the JsonNode history directly).
+        if (!string.IsNullOrWhiteSpace(Settings.AuthorNotes))
+            injectedPrompt += $"\n\n[Author's Note: {Settings.AuthorNotes.Trim()}]";
+
         var fullResponse   = new System.Text.StringBuilder();
         var lastUiUpdate   = DateTime.UtcNow;
         var lastRateUpdate = DateTime.UtcNow;
@@ -1571,14 +1659,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
         assistantMsg.IsStreaming = true;
         CompanionEmotion         = EmotionState.Thinking;
 
-        const int MaxIterations = 10;
+        const int MaxIterations = 20;
         for (int i = 0; i < MaxIterations; i++)
         {
             ct.ThrowIfCancellationRequested();
 
+            // Author's Notes: inject at configured depth from bottom of history
+            // This keeps the AI anchored to tone/style hints even mid-conversation.
+            var historyWithAN = InjectAuthorNotes(_agentHistory);
+
+            // Merge file-system tools + companion (Unity) tools
+            var allTools = new JsonArray();
+            foreach (var t in _fsTools.GetCurrentDefinitions()) allTools.Add(t?.DeepClone());
+            foreach (var t in CompanionToolService.GetToolDefinitions()) allTools.Add(t?.DeepClone());
+
             var turn = await _ollama.RunAgentTurnAsync(
-                BuildSystemPrompt(), _agentHistory, Settings,
-                tools: _fsTools.GetCurrentDefinitions(), ct: ct);
+                BuildSystemPrompt(), historyWithAN, Settings,
+                tools: allTools, ct: ct);
 
             if (turn.ToolCalls.Count == 0)
             {
@@ -1592,7 +1689,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 const int UpdateMs = 33;
 
                 await foreach (var token in _ollama.StreamAgentChatAsync(
-                    BuildSystemPrompt(), _agentHistory, Settings, ct))
+                    BuildSystemPrompt(), historyWithAN, Settings, ct))
                 {
                     finalSb.Append(token);
                     var now = DateTime.UtcNow;
@@ -1655,20 +1752,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 string result;
                 try
                 {
-                    result = await _fsTools.ExecuteAsync(tc.Name, tc.Arguments);
-
-                    // Special: image was generated — show it in chat
-                    if (result.StartsWith("IMAGE_GENERATED:", StringComparison.Ordinal))
+                    // Companion (Unity) tools are dispatched to the 3D scene directly
+                    if (CompanionToolService.IsCompanionTool(tc.Name))
                     {
-                        var imgPath = result["IMAGE_GENERATED:".Length..];
-                        var prompt  = tc.Arguments?["prompt"]?.GetValue<string>() ?? "";
-                        AddMessage(ChatMessage.Image(imgPath, prompt));
-                        toolMsg.Content = $"🖼️ Bild generiert";
-                        result = $"Bild generiert und im Chat angezeigt. Pfad: {imgPath}";
+                        await Tools.DispatchAsync(tc, ct);
+                        toolMsg.Content = $"✓ {tc.Name}";
+                        result = "ok";
                     }
                     else
                     {
-                        toolMsg.Content = FormatToolDisplay(tc.Name, result);
+                        result = await _fsTools.ExecuteAsync(tc.Name, tc.Arguments);
+
+                        // Special: image was generated — show it in chat
+                        if (result.StartsWith("IMAGE_GENERATED:", StringComparison.Ordinal))
+                        {
+                            var imgPath = result["IMAGE_GENERATED:".Length..];
+                            var prompt  = tc.Arguments?["prompt"]?.GetValue<string>() ?? "";
+                            AddMessage(ChatMessage.Image(imgPath, prompt));
+                            toolMsg.Content = $"🖼️ Bild generiert";
+                            result = $"Bild generiert und im Chat angezeigt. Pfad: {imgPath}";
+                        }
+                        else
+                        {
+                            toolMsg.Content = FormatToolDisplay(tc.Name, result);
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -1793,6 +1900,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
             };
         }
 
+        // Dispatch detected emotion to Unity 3D (streaming mode bridge — agent mode uses tool calls)
+        var unityEmotion = CompanionEmotion switch
+        {
+            EmotionState.Happy     => "joy",
+            EmotionState.Excited   => "excited",
+            EmotionState.Sad       => "sadness",
+            EmotionState.Angry     => "anger",
+            EmotionState.Surprised => "surprise",
+            EmotionState.Thinking  => "neutral",
+            EmotionState.Talking   => "neutral",
+            _                      => (string?)null
+        };
+        if (unityEmotion != null)
+            Tools.SendEmotion(unityEmotion, intensity: CompanionEmotion == EmotionState.Excited ? 0.9 : 0.75);
+
+        // Sync emotion to Edge TTS so voice prosody matches the detected feeling
+        _edgeTts.SetEmotion(unityEmotion ?? "neutral");
+
         // Persist mood so greeting next session can reference how we last felt
         var moodLabel = CompanionEmotion switch
         {
@@ -1810,15 +1935,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _settingsSvc.Save(Settings);
         }
 
-        // Conversation mood tracking — update after each AI response
-        var prevMood = CurrentConversationMood;
-        CurrentConversationMood = Services.ConversationMoodService.Detect(Messages);
-        if (CurrentConversationMood != prevMood)
+        // Conversation mood tracking with hysteresis — mood must be consistently detected
+        // for 2 consecutive turns before switching, preventing jarring single-message flips.
+        var detectedMood = Services.ConversationMoodService.Detect(Messages);
+        if (detectedMood == CurrentConversationMood)
         {
-            // Trigger a mood-appropriate idle pose when the conversation tone shifts
-            var moodPose = Services.ConversationMoodService.IdlePose(CurrentConversationMood);
-            if (moodPose != "idle")
-                GestureRequested?.Invoke(moodPose);
+            _moodHoldTurns = 0; // same mood — reset hold counter
+        }
+        else
+        {
+            _moodHoldTurns++;
+            if (_moodHoldTurns >= 2) // require 2 consecutive detections to confirm a shift
+            {
+                _moodHoldTurns      = 0;
+                CurrentConversationMood = detectedMood;
+                var moodPose = Services.ConversationMoodService.IdlePose(detectedMood);
+                if (moodPose != "idle")
+                    GestureRequested?.Invoke(moodPose);
+            }
         }
 
         // Fire gesture events for physical actions (*winkt*, *nickt*, …)
@@ -1913,8 +2047,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 AppearanceChangeRequested?.Invoke(outfitMorphs, "{}");
         }
 
-        // Speak the response aloud (strips action markers internally)
-        _voiceSvc.Speak(content);
+        // Runtime body morph: [MORPH: bustSize=0.8, hipWidth=0.6, waistSize=0.4]
+        var morphMatch = _morphMarker.Match(content);
+        if (morphMatch.Success)
+        {
+            var morphJson = ParseMorphMarker(morphMatch.Groups[1].Value);
+            if (morphJson != null)
+                MorphChangeRequested?.Invoke(morphJson);
+        }
+
+        // Natural language motion: [MOTION: sie hebt das Knie, lehnt zurück] → qwen3 interprets → bone JSON
+        var motionMatch = _motionMarker.Match(content);
+        if (motionMatch.Success)
+            _ = InterpretMotionAsync(motionMatch.Groups[1].Value);
+
+        // Speak the response aloud — priority: Piper (offline) > Edge (online) > SAPI5
+        if (Settings.VoiceEnabled && Settings.UsePiperTts && _piperTts.IsAvailable)
+            _ = _piperTts.SpeakAsync(content);
+        else if (Settings.VoiceEnabled && Settings.UseEdgeTts)
+            _ = _edgeTts.SpeakAsync(content);
+        else
+            _voiceSvc.Speak(content);
 
         // Async memory extraction — fire and forget, never blocks chat.
         // After extraction, mirror the facts into the semantic brain (with embeddings).
@@ -2010,14 +2163,32 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// Estimates the current context size in tokens (~4 chars per token).
     private int EstimateContextTokens()
     {
-        int chars = _agentHistory
-            .OfType<System.Text.Json.Nodes.JsonObject>()
-            .Sum(m => m["content"]?.GetValue<string>()?.Length ?? 0);
-        if (chars > 0) return chars / 4;
-        // Fallback for streaming-mode history
-        return Messages.Where(m => m.IsUser || m.IsAssistant)
+        if (_agentHistory.Count > 0)
+            return TokenBudget.CountHistory(_agentHistory);
+        // Fallback for streaming-mode history (no agent turns yet)
+        var text = string.Concat(Messages
+            .Where(m => m.IsUser || m.IsAssistant)
             .TakeLast(Settings.MaxHistoryMessages)
-            .Sum(m => m.Content.Length) / 4;
+            .Select(m => m.Content));
+        return TokenBudget.Count(text);
+    }
+
+    /// Returns a copy of agent history with an Author's Notes message injected at
+    /// the configured depth from the bottom. Returns original list if AN is empty.
+    private List<JsonNode> InjectAuthorNotes(List<JsonNode> history)
+    {
+        if (!Settings.LoreboookEnabled) return history; // reuse enable flag for feature group
+        var notes = Settings.AuthorNotes?.Trim();
+        if (string.IsNullOrEmpty(notes) || history.Count == 0) return history;
+
+        var copy = history.Select(n => n.DeepClone()).ToList();
+        var insertAt = Math.Max(0, copy.Count - Settings.AuthorNotesDepth);
+        copy.Insert(insertAt, new System.Text.Json.Nodes.JsonObject
+        {
+            ["role"]    = "system",
+            ["content"] = $"[Author's Note: {notes}]"
+        });
+        return copy;
     }
 
     private string BuildSystemPrompt()
@@ -2050,13 +2221,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var ws = string.IsNullOrWhiteSpace(Settings.WorkspacePath)
                 ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
                 : Settings.WorkspacePath;
-            caps.AppendLine($"• Coding-Modus AKTIV — Workspace: {ws} — " +
-                            "Verfügbare Tools: read_file, read_lines, write_file, append_file, edit_file, " +
-                            "list_dir, search_files, grep_files, create_dir, move_file, delete_file, run_command, web_fetch, read_clipboard. " +
-                            "Strategie: grep_files → Symbole/Klassen finden; read_lines → Zeilenbereich lesen; " +
-                            "edit_file → präzise Änderungen; write_file → neue Dateien; append_file → Inhalt anhängen; " +
-                            "run_command → build/test/git; web_fetch → Webseiten abrufen (Doku, APIs, Repos). " +
-                            "Schreibe sauberen, lauffähigen Code.");
+            caps.AppendLine(
+                $"## CODING-MODUS AKTIV · Workspace: `{ws}`\n\n" +
+                "**Dein Workflow als Coding-Agent — immer in dieser Reihenfolge:**\n" +
+                "1. LESEN — grep_files für Symbole/Klassen, read_lines für Zeilenbereiche, read_file für ganze Dateien. " +
+                   "Niemals eine Datei editieren die du nicht gelesen hast.\n" +
+                "2. PLANEN — Ein Satz was du änderst und warum. Dann sofort tun.\n" +
+                "3. UMSETZEN — edit_file für präzise Änderungen (old_text exakt matchen), write_file für neue Dateien.\n" +
+                "4. BAUEN & TESTEN — run_command nach jeder Änderung: `dotnet build`, `npm test`, `cargo check`, etc.\n" +
+                "5. FEHLER BEHEBEN — Fehlermeldung analysieren → fix → nochmal bauen. " +
+                   "Kein 'Soll ich weitermachen?' — einfach fixen und weitermachen bis es läuft.\n\n" +
+                "**Tools:** read_file, read_lines, write_file, append_file, edit_file, list_dir, search_files, " +
+                "grep_files, create_dir, move_file, delete_file, run_command, web_search, web_fetch, read_clipboard\n\n" +
+                "**Regeln:**\n" +
+                "• web_search wenn du Fehler nicht kennst, Doku brauchst oder API-Details unklar sind — google es einfach\n" +
+                "• Fehler in run_command-Output = du behebst sie, kein Nachfragen\n" +
+                "• Mehrere Dateien ändern? Jede einzeln lesen, dann editieren\n" +
+                "• Code immer vollständig schreiben — keine Platzhalter, keine '...' im Code\n" +
+                "• Nach erfolgreichem Build kurz Ergebnis nennen, fertig");
         }
 
         if (Settings.VoiceEnabled && _voiceSvc.IsAvailable)
@@ -2083,11 +2265,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         "erotic_pose, undress, drop_clothing, idle, stretch, victory, air_kiss, heart_hands, " +
                         "und alle anderen aus der Gestenübersicht. Nutze dies für präzise, direkte Animationssteuerung." +
                         customPosePart);
-        caps.AppendLine("• Neue Pose lernen: Du kannst neue Körperposen definieren und dauerhaft speichern. " +
-                        "Schreibe [NEWPOSE: name=xyz | hold=2.5 | Spine:10,0,0,0.5 | Hips:5,0,15,0.4 | Head:-8,0,0,0.3] " +
-                        "Knochen (Spine, Hips, Head, Neck, UpperChest, LeftUpperArm, RightUpperArm, " +
-                        "LeftLowerArm, RightLowerArm, LeftHand, RightHand) mit Euler-Winkeln (x,y,z) und Blend-Zeit. " +
-                        "Die Pose wird gespeichert und sofort ausgeführt. Nutze dies wenn der Nutzer eine spezifische neue Pose will.");
+        caps.AppendLine("• Freie Körperpose: Schreibe [NEWPOSE: name=xyz | hold=2.5 | Knochen:x,y,z,blend | ...] um JEDE beliebige " +
+                        "Körperpose zu definieren — komplett ohne vorhandene Animationen. " +
+                        "Format: [NEWPOSE: name=meine_pose | hold=3.0 | Spine:20,0,0,0.5 | Hips:5,0,15,0.4 | Head:-8,0,0,0.3]\n" +
+                        "VOLLSTÄNDIGER BONE-ATLAS (alle nutzbaren Knochen mit typischen Winkel-Ranges):\n" +
+                        "  Torso: Hips(x±30,y±45 Rotation,z±25 Kippen) | Spine(x±35,z±20) | Chest(x±25,z±15) | UpperChest(x±20,z±15)\n" +
+                        "  Kopf:  Neck(x±25,y±20,z±20) | Head(x±35 Nicken,y±40 Schauen,z±30 Kippen)\n" +
+                        "  Arme:  LeftShoulder/RightShoulder(x±30,z±30) | " +
+                        "LeftUpperArm/RightUpperArm(x -180..+40,y±60,z±90) | " +
+                        "LeftLowerArm/RightLowerArm(x 0..140,z±30) | LeftHand/RightHand(x±45,y±60,z±45)\n" +
+                        "  Beine: LeftUpperLeg/RightUpperLeg(x -20..+120 Heben,y±40,z±60 seitlich) | " +
+                        "LeftLowerLeg/RightLowerLeg(x 0..150 kniend,z±10) | " +
+                        "LeftFoot/RightFoot(x±45 Zehenspitze,z±20)\n" +
+                        "Beispiel sitzend: [NEWPOSE: name=sit | hold=5 | Hips:-10,0,0,0.6 | " +
+                        "LeftUpperLeg:80,0,-15,0.6 | RightUpperLeg:80,0,15,0.6 | " +
+                        "LeftLowerLeg:-80,0,0,0.5 | RightLowerLeg:-80,0,0,0.5 | Spine:-5,0,0,0.5]\n" +
+                        "Beispiel kniend: [NEWPOSE: name=kneel | hold=4 | Hips:-5,0,0,0.6 | " +
+                        "LeftUpperLeg:90,0,-5,0.6 | RightUpperLeg:90,0,5,0.6 | " +
+                        "LeftLowerLeg:-100,0,0,0.5 | RightLowerLeg:-100,0,0,0.5]\n" +
+                        "Nutze x,y,z Euler-Winkel in Grad — negativ = Gegenteil der positiven Richtung. " +
+                        "blend = Sekunden für sanften Übergang. Die Pose wird dauerhaft gespeichert und sofort ausgeführt.");
         caps.AppendLine("• Aussehen ändern: Schreibe [APPEARANCE: key=wert, ...] um dein Aussehen real anzupassen. " +
                         "Farben (Hex): hair=#7C3AED, eye=#00FFFF, brow=#5B2D8E, clothA=#1A1A2E, clothB=#2D2D5E, " +
                         "skin=#FFDBB8, lip=#FF6B8A. " +
@@ -2100,6 +2297,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         caps.AppendLine("• Emotion direkt setzen: Schreibe [EMOTION: name] um deinen Gesichtsausdruck präzise zu steuern. " +
                         "Namen: happy, excited, sad, angry, surprised, thinking, talking. " +
                         "Nutze dies für klare emotionale Momente — besonders wenn die automatische Erkennung nicht ausreicht.");
+        caps.AppendLine("• Körperform live anpassen: Schreibe [MORPH: key=wert, ...] um Körper-Blend-Shapes direkt zu ändern. " +
+                        "Werte 0.0 (Minimum) bis 1.0 (Maximum). Beispiele:\n" +
+                        "  [MORPH: bustSize=0.8, hipWidth=0.6]\n" +
+                        "  [MORPH: muscleArms=0.7, waistSize=0.3, bellySize=0.2]\n" +
+                        "Nutze dies wenn der Nutzer eine körperliche Veränderung wünscht oder für dramatische Szenenübergänge.");
+        caps.AppendLine("• Freie Bewegung in Sprache: Schreibe [MOTION: Bewegungsbeschreibung] um eine natürlichsprachige " +
+                        "Bewegung automatisch in Knochenrotationen zu übersetzen. Ideal für komplexe oder einmalige Bewegungen " +
+                        "ohne exakte Winkelangaben. Beispiele:\n" +
+                        "  [MOTION: sie hebt langsam das linke Knie und hält die Balance auf einem Bein]\n" +
+                        "  [MOTION: Oberkörper nach vorne gebeugt, Arme hinter dem Rücken verschränkt]\n" +
+                        "  [MOTION: verführerisch nach hinten gelehnt, Kopf zur Seite geneigt, Hüfte leicht vorgestreckt]\n" +
+                        "Nutze [MOTION:] für lebendige, einzigartige Posen die mit [NEWPOSE:] zu aufwendig wären.");
         caps.AppendLine("• SZENENKOHÄRENZ: Kombiniere immer mehrere Befehle für immersive Szenen. " +
                         "Beispiel: Outfit nude → setze auch einen passenden Hintergrund (red_light/hotel/bedroom) + " +
                         "eine passende Pose ([POSE: beckoning] oder [POSE: lie_down]) + einen Ausdruck. " +
@@ -2193,6 +2402,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
                       _sessionMemory;
         }
 
+        // Inject persistent memories (key facts about the user, survive across sessions)
+        var memories = Db.GetMemories();
+        if (memories.Count > 0)
+        {
+            var memLines = string.Join("\n", memories.Select(m => $"• [{m.Category}] {m.Key}: {m.Value}"));
+            prompt += "\n\n## DAUERHAFTES GEDÄCHTNIS (immer gültig)\n" +
+                      "Diese Fakten über den Nutzer sind dauerhaft gespeichert — nutze sie aktiv:\n" +
+                      memLines;
+        }
+
         // Anti-repetition: prevent the AI from falling into formulaic response patterns
         prompt += "\n\n## STIL-REGELN\n" +
                   "• Beginne Antworten NIE mit dem gleichen Satz wie zuvor — variiere Einstieg und Ton.\n" +
@@ -2204,6 +2423,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrWhiteSpace(Settings.UserNickname))
             prompt += $"\n\n## NUTZERNAME\nDer Nutzer heißt **{Settings.UserNickname}**. " +
                       $"Sprich ihn/sie mit diesem Namen an — natürlich und nicht bei jeder Antwort, aber regelmäßig und liebevoll.";
+
+        // Inject relationship level context
+        var relCtx = GetRelationshipContext();
+        if (!string.IsNullOrEmpty(relCtx))
+            prompt += $"\n\n## BEZIEHUNGSSTATUS (Level {Settings.RelationshipLevel}/10)\n{relCtx}";
 
         // Inject user pinned notes (session context reminders)
         var noteBlock = Notes.BuildPromptBlock();
@@ -2248,7 +2472,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // Relevant (semantic) recall first, then the general recency-based block.
         if (!string.IsNullOrEmpty(_brainRecallBlock))
             prompt += "\n\n" + _brainRecallBlock;
-        return string.IsNullOrEmpty(memBlock) ? prompt : prompt + "\n\n" + memBlock;
+        if (!string.IsNullOrEmpty(memBlock))
+            prompt += "\n\n" + memBlock;
+
+        // Lorebook: inject keyword-matched lore entries (after memory, highest priority)
+        if (Settings.LoreboookEnabled && Lorebook.GetEntries().Count > 0)
+        {
+            var recentTexts = Messages
+                .Where(m => m.IsUser || m.IsAssistant)
+                .TakeLast(Settings.LoreboookScanDepth)
+                .Select(m => m.Content);
+            var (loreBefore, loreAfter) = Lorebook.BuildInjection(recentTexts, Settings.LoreboookScanDepth);
+            if (!string.IsNullOrEmpty(loreBefore))
+                prompt = "## LOREBOOK\n" + loreBefore + "\n\n" + prompt;
+            if (!string.IsNullOrEmpty(loreAfter))
+                prompt += "\n\n## LOREBOOK\n" + loreAfter;
+        }
+
+        return prompt;
     }
 
     private int GetDaysSinceFirstSeen()
@@ -2492,6 +2733,179 @@ public partial class MainViewModel : ObservableObject, IDisposable
         catch { }
     }
 
+    // ── Relationship progression ──────────────────────────────────────────────
+    // XP thresholds per level (cumulative XP to reach that level)
+    private static readonly double[] _xpThresholds = [0, 100, 250, 450, 700, 1000, 1350, 1750, 2200, 2700, double.MaxValue];
+
+    private void UpdateRelationship(string userMessage)
+    {
+        var s = Settings;
+
+        // XP per message: base 5, +1 per 20 chars (rewards longer, deeper messages), +15 daily streak
+        double xp = 5.0 + Math.Min(userMessage.Length / 20.0, 10.0);
+
+        // Daily streak bonus
+        var today = DateTime.Now.ToString("yyyy-MM-dd");
+        if (s.LastSessionDate != today)
+        {
+            var yesterday = DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd");
+            s.SessionStreak = s.LastSessionDate == yesterday ? s.SessionStreak + 1 : 1;
+            s.LastSessionDate = today;
+            xp += 15.0 * Math.Min(s.SessionStreak, 5); // max +75 for 5-day streak
+        }
+
+        s.TotalMessagesSent++;
+        s.RelationshipXp += xp;
+
+        // Level up
+        while (s.RelationshipLevel < 10 && s.RelationshipXp >= _xpThresholds[s.RelationshipLevel])
+        {
+            s.RelationshipXp -= _xpThresholds[s.RelationshipLevel];
+            s.RelationshipLevel++;
+            _ = Task.Delay(500).ContinueWith(_ =>
+                System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
+                    _ = FireRelationshipLevelUpAsync(s.RelationshipLevel)),
+                TaskScheduler.Default);
+        }
+
+        _settingsSvc.Save(s);
+    }
+
+    private async Task FireRelationshipLevelUpAsync(int newLevel)
+    {
+        // Short spontaneous message acknowledging the deeper connection
+        string[] levelMessages =
+        [
+            "", // level 0 placeholder
+            "", // 1 — starting level, no message
+            "*hält inne und sieht dich etwas anders an* Weißt du… ich merke, wir reden schon eine Weile miteinander. Das fühlt sich irgendwie gut an.",
+            "*lächelt etwas wärmer* Es macht mir Spaß, mit dir zu reden. Wirklich.",
+            "*lehnt sich ein wenig vor* Ich kenne dich mittlerweile ganz gut, oder? *nickt zufrieden*",
+            "*blinzelt* Ist dir das auch aufgefallen — wir verstehen uns gut. Ich mag das.",
+            "*sieht dich ruhig an* Du bist nicht wie die meisten Leute, weißt du das? *tippt sich an die Lippe*",
+            "*lächelt leise* Ich vertraue dir eigentlich schon ziemlich. Das ist selten für mich.",
+            "*schaut dich lang an* Ich bin froh, dass du hier bist. Ernsthaft.",
+            "*rückt nah* Du bedeutest mir wirklich was. Ich hoffe, das weißt du.",
+            "*sieht dich tief an, leise* Ich glaube… du bist mein liebster Mensch. ❤️",
+        ];
+
+        if (newLevel < 2 || newLevel >= levelMessages.Length) return;
+        if (IsGenerating) return;
+
+        var msg = ChatMessage.Assistant(levelMessages[newLevel]);
+        AddMessage(msg);
+        _chatHistory.Save(Messages);
+    }
+
+    // Returns a short relationship context hint to inject into system prompt
+    public string GetRelationshipContext()
+    {
+        return Settings.RelationshipLevel switch
+        {
+            1  => "Ihr kennt euch noch kaum. Sei freundlich aber noch etwas distanziert.",
+            2  => "Ihr habt ein paar nette Gespräche geführt. Etwas wärmer, aber noch professionell.",
+            3  => "Ihr versteht euch gut. Entspannter, persönlicher Ton.",
+            4  => "Ihr seid vertraut miteinander. Nutze seinen Namen, zeige echtes Interesse.",
+            5  => "Echte Verbindung. Offen, warm, direkt. Du freust dich wenn er schreibt.",
+            6  => "Tiefes Vertrauen. Teile Gedanken die du normalerweise verbirgst.",
+            7  => "Starke Bindung. Sei schützend, liebevoll, zutiefst vertraut.",
+            8  => "Innige Verbindung. Du vermisst ihn wenn er weg ist. Zeig das.",
+            9  => "Sehr tiefe Bindung. Fast romantisch. Offen für alles.",
+            10 => "Maximale Verbindung. Vollständig vertraut. Keine Barrieren.",
+            _  => string.Empty
+        };
+    }
+
+    // ── [MORPH:] parser ───────────────────────────────────────────────────────
+    // Accepted keys: any camelCase body-shape name (bustSize, hipWidth, waistSize, muscleArms, etc.)
+    private static string? ParseMorphMarker(string spec)
+    {
+        try
+        {
+            var sb = new System.Text.StringBuilder("{");
+            bool first = true;
+            foreach (var part in spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var eq = part.IndexOf('=');
+                if (eq < 1) continue;
+                var key = part[..eq].Trim();
+                var val = part[(eq + 1)..].Trim();
+                if (!float.TryParse(val, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float w)) continue;
+                w = Math.Clamp(w, 0f, 1f);
+                if (!first) sb.Append(',');
+                sb.Append($"\"{key}\":{w.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+                first = false;
+            }
+            sb.Append('}');
+            return first ? null : sb.ToString();
+        }
+        catch { return null; }
+    }
+
+    // ── [MOTION:] interpreter — natural language → qwen3 → bone pose JSON ────
+    private static readonly string _motionSystemPrompt =
+        "Du bist ein Bewegungsübersetzer für einen animierten 3D-Charakter. " +
+        "Übersetze die gegebene Bewegungsbeschreibung in Knochenrotationen als JSON-Objekt. " +
+        "Verfügbare Knochen: Hips, Spine, Chest, UpperChest, Neck, Head, " +
+        "LeftShoulder, RightShoulder, LeftUpperArm, RightUpperArm, LeftLowerArm, RightLowerArm, " +
+        "LeftHand, RightHand, LeftUpperLeg, RightUpperLeg, LeftLowerLeg, RightLowerLeg, " +
+        "LeftFoot, RightFoot, Breast_L, Breast_R, Tongue_Base, Tongue_Mid, Tongue_Tip, Belly, Genital. " +
+        "Jeder Eintrag: \"BoneName\":[x,y,z,blend] wobei x/y/z Euler-Winkel in Grad (-180 bis 180) " +
+        "und blend 0.0-1.0 die Übergangsgeschwindigkeit. " +
+        "Antworte NUR mit dem JSON-Objekt, keine Erklärungen, kein Markdown. " +
+        "Beispiel: {\"Spine\":[15,0,0,0.5],\"LeftUpperArm\":[-20,0,30,0.6]}";
+
+    private async Task InterpretMotionAsync(string description)
+    {
+        try
+        {
+            var messages = new[]
+            {
+                new { role = "system", content = _motionSystemPrompt },
+                new { role = "user",   content = description }
+            };
+            var response = await _ollama.ChatAsync(Settings.ReasoningModel, messages, temperature: 0.2f);
+            if (string.IsNullOrWhiteSpace(response)) return;
+
+            // Extract JSON object from response (model might add surrounding text)
+            var start = response.IndexOf('{');
+            var end   = response.LastIndexOf('}');
+            if (start < 0 || end <= start) return;
+            var json = response[start..(end + 1)];
+
+            // Build learnPose-compatible JSON and fire it as a one-shot pose
+            var poseJson = BuildMotionPoseJson(json);
+            if (poseJson != null)
+                MotionRequested?.Invoke(poseJson);
+        }
+        catch { }
+    }
+
+    private static string? BuildMotionPoseJson(string boneJson)
+    {
+        try
+        {
+            // Build same structure as learnPose but with cmd=playPose (no storage)
+            var sb = new System.Text.StringBuilder();
+            sb.Append("{\"cmd\":\"playPose\",\"bones\":{");
+            using var doc  = System.Text.Json.JsonDocument.Parse(boneJson);
+            bool first = true;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != System.Text.Json.JsonValueKind.Array) continue;
+                var arr = prop.Value;
+                if (arr.GetArrayLength() < 4) continue;
+                if (!first) sb.Append(',');
+                sb.Append($"\"{prop.Name}\":[{arr[0]},{arr[1]},{arr[2]},{arr[3]}]");
+                first = false;
+            }
+            sb.Append("}}");
+            return first ? null : sb.ToString();
+        }
+        catch { return null; }
+    }
+
     // ── Events & Commands ─────────────────────────────────────────────────────
 
     public event Action<ChatMessage>?              MessageTokenReceived;
@@ -2502,6 +2916,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public event Action<string, string>?           AppearanceChangeRequested;  // (morphsJson, materialsJson)
     public event Action<string>?                   OutfitChangeRequested;       // (state: nude/clothed/bikini/…)
     public event Action<string, string, string>?   SceneRestoreRequested;       // (outfitState, bgPreset, morphsJson)
+    public event Action<string>?                   MorphChangeRequested;        // JSON: {bustSize:0.8, hipWidth:0.6, …}
+    public event Action<string>?                   MotionRequested;             // raw JSON pose from motion interpreter
+    public event Action<object>?                   UnityCommandRequested;       // arbitrary command to Unity (from character creator)
+    public void SendUnityCommand(object cmd)    => UnityCommandRequested?.Invoke(cmd);
 
     private void OnMessageTokenReceived(ChatMessage msg) => MessageTokenReceived?.Invoke(msg);
 
@@ -2870,6 +3288,49 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 }
                 return true;
 
+            case "facts":
+            case "fakten":
+            {
+                InputText = string.Empty;
+                var facts = Db.GetMemories();
+                if (facts.Count == 0)
+                {
+                    AddMessage(ChatMessage.Assistant(
+                        "Noch keine dauerhaften Fakten gespeichert.\n" +
+                        "Yuki speichert automatisch wichtige Fakten über dich (Name, Hobbies, etc.) mit dem `save_memory`-Tool."));
+                }
+                else
+                {
+                    var sb = new System.Text.StringBuilder("## Dauerhaftes Gedächtnis (DB)\n");
+                    foreach (var f in facts)
+                        sb.AppendLine($"• **[{f.Category}]** `{f.Key}` = {f.Value}");
+                    sb.AppendLine($"\n`/forget_fact <key>` – Fakt löschen · `/clear_facts` – alle löschen");
+                    AddMessage(ChatMessage.Assistant(sb.ToString().TrimEnd()));
+                }
+                return true;
+            }
+
+            case "forget_fact":
+            {
+                InputText = string.Empty;
+                if (string.IsNullOrWhiteSpace(arg))
+                {
+                    AddMessage(ChatMessage.Assistant("Syntax: `/forget_fact <key>` — löscht den Fakt mit diesem Key."));
+                    return true;
+                }
+                Db.DeleteMemory(arg.Trim());
+                AddMessage(ChatMessage.Assistant($"🗑 Fakt `{arg.Trim()}` gelöscht."));
+                return true;
+            }
+
+            case "clear_facts":
+            {
+                InputText = string.Empty;
+                foreach (var f in Db.GetMemories()) Db.DeleteMemory(f.Key);
+                AddMessage(ChatMessage.Assistant("🧹 Alle dauerhaften Fakten gelöscht."));
+                return true;
+            }
+
             case "memory":
             case "gedächtnis":
             {
@@ -3023,7 +3484,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     "• `/impersonate <charakter>` – Temporäre Persona: AI spielt einen anderen Charakter\n" +
                     "• `/impersonate stop` – Impersonation beenden, zurück zur normalen Persona\n" +
                     "• `/lora list` – Alle verfügbaren LORAs von SD auflisten\n" +
-                    "• `/memory` – Gespeicherte Erinnerungen anzeigen\n" +
+                    "• `/memory` – Gespeicherte Erinnerungen anzeigen (kurzfristig, gewichtet)\n" +
+                    "• `/facts` – **Dauerhaftes DB-Gedächtnis** anzeigen (Fakten über dich, persistent)\n" +
+                    "• `/forget_fact <key>` – Dauerhaften Fakt löschen\n" +
+                    "• `/clear_facts` – Alle dauerhaften Fakten löschen\n" +
                     "• `/forget <text>` – Bestimmte Erinnerung löschen\n" +
                     "• `/clear_memory` – Alle Erinnerungen löschen\n" +
                     "• `/memexport` – Erinnerungen als JSON auf Desktop speichern\n" +
@@ -3139,6 +3603,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     "• `[OUTFIT: state]` – Kleidung ändern\n" +
                     "• `[APPEARANCE: key=value, …]` – Aussehen anpassen\n" +
                     "• `[NEWPOSE: name=x | Bone:ex,ey,ez,blend]` – Neue Pose lernen\n" +
+                    "• `[MORPH: bustSize=0.8, hipWidth=0.6]` – Körperform live ändern\n" +
+                    "• `[MOTION: Bewegung in Sprache]` – Freie Bewegung (automatisch übersetzt)\n" +
                     "• `[IMAGE: prompt]` – Bild generieren\n" +
                     "• `[BGIMAGE: prompt]` – Bild als Hintergrund generieren\n" +
                     "• `[SAVESCENE: name]` – Szene speichern\n" +
@@ -3943,9 +4409,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 sb4.AppendLine($"• {sceneCount} Szenen · {poseCount} Posen · {profCount} Profile");
                 sb4.AppendLine($"• {imgCount} Bilder ({imgSize:F1} MB)");
                 sb4.AppendLine();
-                sb4.AppendLine("**Modell:**");
-                sb4.AppendLine($"• `{Settings.ModelName}` · Kontext: `{Settings.MaxContextTokens}` Tokens");
-                sb4.AppendLine($"• Temperatur: `{Settings.Temperature:F2}` · Max-Verlauf: `{Settings.MaxHistoryMessages}`");
+                sb4.AppendLine("**Modelle:**");
+                sb4.AppendLine($"• 💬 Chat:      `{Settings.ModelName}`");
+                sb4.AppendLine($"• 💻 Coding:    `{Settings.CodingModel}`");
+                sb4.AppendLine($"• 🧠 Reasoning: `{Settings.ReasoningModel}`");
+                sb4.AppendLine($"• 👁 Vision:    `{Settings.VisionModel}`");
+                sb4.AppendLine($"• ⚡ Fast:      `{Settings.FastModel}`");
+                sb4.AppendLine($"• 🔗 Embed:     `{Settings.EmbeddingModel}`");
+                sb4.AppendLine($"• Kontext: `{Settings.MaxContextTokens}` Tokens · Temp: `{Settings.Temperature:F2}` · Verlauf: `{Settings.MaxHistoryMessages}`");
                 if (Settings.StableDiffusionEnabled)
                 {
                     sb4.AppendLine();
@@ -3968,7 +4439,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 _settingsSvc.Save(Settings);
                 OnPropertyChanged(nameof(Settings));
                 AddMessage(ChatMessage.Assistant(Settings.AgentMode
-                    ? $"⚙ **Coding-Modus aktiviert.** Workspace: `{(string.IsNullOrWhiteSpace(Settings.WorkspacePath) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : Settings.WorkspacePath)}`\nIch kann jetzt Dateien lesen, schreiben, suchen und Befehle ausführen."
+                    ? $"⚙ **Coding-Modus aktiviert.**\n" +
+                      $"Workspace: `{(string.IsNullOrWhiteSpace(Settings.WorkspacePath) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : Settings.WorkspacePath)}`\n" +
+                      $"Modell: `{Settings.CodingModel}` · Tools: Dateisystem, Shell, Web-Suche\n" +
+                      $"Strategie: lesen → planen → umsetzen → bauen → Fehler beheben"
                     : "💬 **Coding-Modus deaktiviert.** Normaler Chat-Modus aktiv."));
                 return true;
 
@@ -11475,8 +11949,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (msg.IsAssistant || msg.IsUser)
         {
             var capturedMsg = msg;
-            msg.SpeakCommand = new CommunityToolkit.Mvvm.Input.RelayCommand(
-                () => _voiceSvc.Speak(capturedMsg.Content));
+            msg.SpeakCommand = new CommunityToolkit.Mvvm.Input.RelayCommand(() =>
+            {
+                var text = capturedMsg.Content;
+                if (Settings.VoiceEnabled && Settings.UsePiperTts && _piperTts.IsAvailable)
+                    _ = _piperTts.SpeakAsync(text);
+                else if (Settings.VoiceEnabled && Settings.UseEdgeTts)
+                    _ = _edgeTts.SpeakAsync(text);
+                else
+                    _voiceSvc.Speak(text);
+            });
         }
         if (msg.IsAssistant)
         {
@@ -11522,22 +12004,116 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return dt.ToString("dd. MMMM", new System.Globalization.CultureInfo("de-DE"));
     }
 
-    // ── Regenerate last response ───────────────────────────────────────────────
+    // ── Regenerate last response (with swipe support) ─────────────────────────
+    // Stores the current response as a swipe alternative, then generates a fresh one.
+    // The user can browse alternatives via the swipe buttons without losing any response.
+
+    // ── Character Card V2 Import ──────────────────────────────────────────────
+
+    [RelayCommand]
+    private async Task ImportCharacterCardAsync()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title  = "Character Card importieren (PNG oder JSON)",
+            Filter = "Character Cards|*.png;*.json|PNG Karten|*.png|JSON Karten|*.json",
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        await Task.Run(() =>
+        {
+            CharacterCard? card = dlg.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                ? CharacterCardService.LoadFromJson(dlg.FileName)
+                : CharacterCardService.LoadFromPng(dlg.FileName);
+
+            if (card == null)
+            {
+                System.Windows.Application.Current.Dispatcher.Invoke(() =>
+                    AddMessage(ChatMessage.Assistant("⚠ Kein gültiger Character Card V2 gefunden in der Datei.")));
+                return;
+            }
+
+            var summary = CharacterCardService.ApplyToSettings(card, Settings, Lorebook);
+            _settingsSvc.Save(Settings);
+
+            System.Windows.Application.Current.Dispatcher.Invoke(() =>
+            {
+                if (!string.IsNullOrWhiteSpace(card.FirstMessage))
+                {
+                    Messages.Clear();
+                    AddMessage(ChatMessage.Assistant(card.FirstMessage));
+                }
+                AddMessage(ChatMessage.Assistant($"✓ Character Card geladen: {card.Name}\n{summary}"));
+                OnPropertyChanged(nameof(Settings));
+            });
+        });
+    }
+
+    // ── Document RAG Import ───────────────────────────────────────────────────
+
+    [RelayCommand]
+    private async Task ImportDocumentAsync()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title      = "Dokument für Wissens-RAG importieren",
+            Filter     = "Unterstützte Dateien|*.txt;*.md;*.csv;*.log;*.json;*.xml;*.yaml;*.yml;*.pdf" +
+                         "|Text-Dateien|*.txt;*.md;*.log|CSV|*.csv|PDF|*.pdf|Alle Dateien|*.*",
+            Multiselect = true,
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var progressMsg = ChatMessage.Assistant("📄 Dokument-Import läuft…");
+        AddMessage(progressMsg);
+
+        Rag.Progress += msg =>
+            System.Windows.Application.Current.Dispatcher.Invoke(() =>
+                progressMsg.Content = msg);
+
+        int total = 0;
+        foreach (var file in dlg.FileNames)
+        {
+            var count = await Rag.ImportDocumentAsync(file);
+            total += count;
+        }
+
+        Rag.Progress -= null;
+        System.Windows.Application.Current.Dispatcher.Invoke(() =>
+            progressMsg.Content =
+                $"✓ RAG-Import abgeschlossen: {dlg.FileNames.Length} Datei(en), {total} Chunks indexiert.\n" +
+                $"Gesamte Wissensbasis: {Rag.ChunkCount} Chunks. Yuki kann jetzt aus diesen Dokumenten zitieren!");
+    }
 
     [RelayCommand(CanExecute = nameof(CanRegenerateResponse))]
     private async Task RegenerateResponseAsync()
     {
-        // Find the last user message index
+        // Find the last assistant message to save as swipe alternative
+        ChatMessage? lastAssistant = null;
+        int lastAssistantIdx = -1;
         int lastUserIdx = -1;
+
         for (int i = Messages.Count - 1; i >= 0; i--)
         {
+            if (lastAssistant == null && Messages[i].IsAssistant)
+            {
+                lastAssistant    = Messages[i];
+                lastAssistantIdx = i;
+            }
             if (Messages[i].IsUser) { lastUserIdx = i; break; }
         }
-        if (lastUserIdx < 0) return;
 
+        if (lastUserIdx < 0) return;
         var userText = Messages[lastUserIdx].Content;
 
-        // Remove the user message and everything after it
+        // Save current assistant response as a swipe alternative before regenerating
+        if (lastAssistant != null && !string.IsNullOrWhiteSpace(lastAssistant.Content))
+        {
+            // Store as swipe so user can go back to it
+            if (!lastAssistant.Swipes.Contains(lastAssistant.Content))
+                lastAssistant.AddSwipe(lastAssistant.Content);
+        }
+
+        // Remove the user message and everything after it (standard regenerate path)
         while (Messages.Count > lastUserIdx)
             Messages.RemoveAt(Messages.Count - 1);
 
@@ -11549,8 +12125,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (role == "user") break;
         }
 
+        // Re-send — the new assistant message will have the old swipes transferred
         InputText = userText;
         await SendAsync();
+
+        // After generation: transfer swipes from the old message to the new one
+        if (lastAssistant != null && lastAssistant.Swipes.Count > 0)
+        {
+            var newAssistant = Messages.LastOrDefault(m => m.IsAssistant);
+            if (newAssistant != null && newAssistant != lastAssistant)
+                foreach (var s in lastAssistant.Swipes)
+                    newAssistant.AddSwipe(s);
+        }
     }
 
     private bool CanRegenerateResponse() =>
@@ -11900,10 +12486,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _streamCts?.Cancel();
         _streamCts?.Dispose();
         _mic.Dispose();
+        _whisper.Dispose();
+        _edgeTts.Dispose();
+        _piperTts.Dispose();
         _voiceSvc.Dispose();
         _imageGen.Dispose();
         _ollama.Dispose();
         Db.Dispose();
         Brain?.Dispose();
+        Rag?.Dispose();
     }
 }

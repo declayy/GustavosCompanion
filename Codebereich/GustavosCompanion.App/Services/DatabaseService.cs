@@ -37,6 +37,8 @@ public sealed class DatabaseService : IDisposable
         try
         {
             _conn.Open();
+            // WAL mode: concurrent readers don't block writers, prevents lock contention
+            Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
             CreateSchema();
             _userId    = UpsertUser(Hwid);
             _sessionId = StartSession(_userId, modelName);
@@ -56,7 +58,7 @@ public sealed class DatabaseService : IDisposable
         if (!Ready || string.IsNullOrWhiteSpace(content)) return;
         try
         {
-            int est = content.Length / 4;
+            int est = TokenBudget.Count(content);
             using var cmd = _conn.CreateCommand();
             cmd.CommandText =
                 "INSERT INTO messages (session_id, role, content, timestamp, tokens_est) " +
@@ -232,6 +234,63 @@ public sealed class DatabaseService : IDisposable
 
     public string GetDbPath() => DbPath;
 
+    // ─── Persistent memory (cross-session facts about the user) ─────────────────
+
+    public record MemoryRecord(string Category, string Key, string Value, string UpdatedAt);
+
+    public void UpsertMemory(string key, string value, string category = "fact")
+    {
+        if (!Ready || string.IsNullOrWhiteSpace(key)) return;
+        try
+        {
+            var now = DateTime.UtcNow.ToString("O");
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = @"
+                INSERT INTO memories (user_id, category, key, value, created_at, updated_at)
+                VALUES ($uid, $cat, $key, $val, $now, $now)
+                ON CONFLICT(user_id, key) DO UPDATE SET value=$val, category=$cat, updated_at=$now";
+            cmd.Parameters.AddWithValue("$uid", _userId);
+            cmd.Parameters.AddWithValue("$cat", category);
+            cmd.Parameters.AddWithValue("$key", key.Trim());
+            cmd.Parameters.AddWithValue("$val", value.Trim());
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.ExecuteNonQuery();
+        }
+        catch { }
+    }
+
+    public List<MemoryRecord> GetMemories()
+    {
+        var result = new List<MemoryRecord>();
+        if (!Ready || _userId <= 0) return result;
+        try
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText =
+                "SELECT category, key, value, updated_at FROM memories WHERE user_id=$uid ORDER BY category, key";
+            cmd.Parameters.AddWithValue("$uid", _userId);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                result.Add(new MemoryRecord(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3)));
+        }
+        catch { }
+        return result;
+    }
+
+    public void DeleteMemory(string key)
+    {
+        if (!Ready) return;
+        try
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM memories WHERE user_id=$uid AND key=$key";
+            cmd.Parameters.AddWithValue("$uid", _userId);
+            cmd.Parameters.AddWithValue("$key", key);
+            cmd.ExecuteNonQuery();
+        }
+        catch { }
+    }
+
     // ─── Schema ─────────────────────────────────────────────────────────────────
 
     private void CreateSchema()
@@ -260,6 +319,17 @@ public sealed class DatabaseService : IDisposable
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
             CREATE INDEX IF NOT EXISTS idx_sessions_user    ON sessions(user_id);
+            CREATE TABLE IF NOT EXISTS memories (
+                id         INTEGER PRIMARY KEY,
+                user_id    INTEGER NOT NULL REFERENCES users(id),
+                category   TEXT NOT NULL DEFAULT 'fact',
+                key        TEXT NOT NULL,
+                value      TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(user_id, key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id);
         ");
     }
 

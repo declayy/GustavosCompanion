@@ -63,6 +63,36 @@
                              MaxHeight="200"
                              VerticalScrollBarVisibility="Auto"/>
 
+                    <!-- Author's Notes (injected near end of context, high influence) -->
+                    <TextBlock Text="Author's Notes" Foreground="#9B99C4" FontSize="12" Margin="0,10,0,2"/>
+                    <TextBlock Foreground="#4A4870" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4"
+                               Text="Wird kurz vor dem letzten Kontext eingefügt — beeinflusst den Stil stark (SillyTavern-Konzept)."/>
+                    <TextBox Text="{Binding Settings.AuthorNotes, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}"
+                             AcceptsReturn="True" TextWrapping="Wrap"
+                             MinHeight="50" MaxHeight="120"
+                             VerticalScrollBarVisibility="Auto"
+                             Margin="0,0,0,8"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                        <TextBlock Text="Tiefe (Nachrichten vor dem Ende): " Foreground="#9B99C4" FontSize="12" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding Settings.AuthorNotesDepth}" Foreground="#A78BFA" FontSize="12"
+                                   VerticalAlignment="Center" Margin="4,0,8,0"/>
+                        <Slider Minimum="1" Maximum="15" SmallChange="1"
+                                Value="{Binding Settings.AuthorNotesDepth, Mode=TwoWay}"
+                                Width="140" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Lorebook / World Info -->
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+                        <CheckBox IsChecked="{Binding Settings.LoreboookEnabled, Mode=TwoWay}"
+                                  VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel>
+                            <TextBlock Text="Lorebook aktivieren" Foreground="#F1F0FF" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Foreground="#4A4870" FontSize="11" TextWrapping="Wrap"
+                                       Text="Keyword-triggered Wissensinjektionen (Charakterfakten, Weltlore). Verwalte Einträge im Lorebook-Tab."/>
+                        </StackPanel>
+                    </StackPanel>
+
                     <TextBlock Text="VRM Modell (.vrm)" Foreground="#9B99C4" FontSize="12" Margin="0,4,0,4"/>
                     <TextBlock FontSize="11" Foreground="#4A4870" TextWrapping="Wrap" Margin="0,0,0,6">
                         VRM-Dateien erstellst du kostenlos mit VRoid Studio (Pixiv) oder lädst sie von VRoid Hub herunter.
@@ -113,6 +143,32 @@
                                 Margin="0,0,0,8"
                                 Click="LoadModels_Click"/>
                     </Grid>
+
+                    <!-- Specialized model routing -->
+                    <TextBlock Text="Coding-Modell (Agent-Modus)" Foreground="#9B99C4" FontSize="12" Margin="0,4,0,4"/>
+                    <TextBox Text="{Binding Settings.CodingModel, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
+                             ToolTip="Wird für Coding/Agent-Modus verwendet. Empfohlen: qwen2.5-coder:14b"/>
+
+                    <TextBlock Text="Reasoning-Modell (Planung)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Text="{Binding Settings.ReasoningModel, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
+                             ToolTip="Für komplexes Planen und Reasoning. Empfohlen: deepseek-r1:14b"/>
+
+                    <TextBlock Text="Vision-Modell (Bilder)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Text="{Binding Settings.VisionModel, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
+                             ToolTip="Für Bildbeschreibung. Empfohlen: llama3.2-vision:11b"/>
+
+                    <TextBlock Text="Fast-Modell (Extraktion)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Text="{Binding Settings.FastModel, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
+                             ToolTip="Schnelles Modell für Gedächtnis-Extraktion und Zusammenfassung. Empfohlen: llama3.2:3b"/>
+
+                    <TextBlock Text="Embedding-Modell (Gedächtnis)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Text="{Binding Settings.EmbeddingModel, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
+                             ToolTip="Für semantisches Gedächtnis. Empfohlen: nomic-embed-text"/>
 
                     <!-- Model list dropdown -->
                     <ListBox x:Name="ModelList"
@@ -590,6 +646,100 @@
                                 Value="{Binding Settings.VoiceVolume, Mode=TwoWay}"
                                 Width="120" VerticalAlignment="Center"/>
                     </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ── Edge TTS (Azure Neural, free) ── -->
+            <TextBlock Text="EDGE TTS (AZURE NEURAL — KOSTENLOS)" FontSize="10" FontWeight="Bold"
+                       Foreground="#4A4870" Margin="0,8,0,10"/>
+            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                        <CheckBox IsChecked="{Binding Settings.UseEdgeTts, Mode=TwoWay}"
+                                  VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel>
+                            <TextBlock Text="Edge TTS aktivieren (empfohlen)" Foreground="#F1F0FF" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Foreground="#4A4870" FontSize="11" TextWrapping="Wrap"
+                                       Text="Hochqualitative Azure Neural Stimmen via Microsoft Edge API. Kein API-Key nötig. Internet erforderlich."/>
+                        </StackPanel>
+                    </StackPanel>
+                    <TextBlock Text="Stimme (z.B. de-DE-KatjaNeural, en-US-AriaNeural)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Text="{Binding Settings.EdgeTtsVoice, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Rate: " Foreground="#9B99C4" FontSize="12" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding Settings.EdgeTtsRate, StringFormat='{}{0:+0;-0;0}%'}" Foreground="#A78BFA" FontSize="12"
+                                   VerticalAlignment="Center" Margin="4,0,8,0"/>
+                        <Slider Minimum="-50" Maximum="50" SmallChange="5"
+                                Value="{Binding Settings.EdgeTtsRate, Mode=TwoWay}"
+                                Width="120" VerticalAlignment="Center"/>
+                        <TextBlock Text="  Pitch: " Foreground="#9B99C4" FontSize="12" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding Settings.EdgeTtsPitch, StringFormat='{}{0:+0;-0;0}Hz'}" Foreground="#A78BFA" FontSize="12"
+                                   VerticalAlignment="Center" Margin="4,0,8,0"/>
+                        <Slider Minimum="-50" Maximum="50" SmallChange="5"
+                                Value="{Binding Settings.EdgeTtsPitch, Mode=TwoWay}"
+                                Width="120" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ── Piper TTS (offline, $0) ── -->
+            <TextBlock Text="PIPER TTS (OFFLINE, 100% LOKAL)" FontSize="10" FontWeight="Bold"
+                       Foreground="#4A4870" Margin="0,8,0,10"/>
+            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                        <CheckBox IsChecked="{Binding Settings.UsePiperTts, Mode=TwoWay}"
+                                  VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel>
+                            <TextBlock Text="Piper TTS aktivieren (offline)" Foreground="#F1F0FF" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Foreground="#4A4870" FontSize="11" TextWrapping="Wrap"
+                                       Text="Lokale TTS-Synthese. Kein Internet, kein API-Key. piper.exe in %AppData%\GustavosCompanion\piper\ ablegen."/>
+                        </StackPanel>
+                    </StackPanel>
+                    <TextBlock Text="Stimme (ONNX-Dateiname ohne Endung)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Text="{Binding Settings.PiperTtsVoice, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
+                             ToolTip="z.B. de_DE-thorsten_emotional-medium"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Geschwindigkeit: " Foreground="#9B99C4" FontSize="12" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding Settings.PiperTtsSpeed, StringFormat='{}{0:F2}x'}" Foreground="#A78BFA" FontSize="12"
+                                   VerticalAlignment="Center" Margin="4,0,8,0"/>
+                        <Slider Minimum="0.5" Maximum="2.0" SmallChange="0.05"
+                                Value="{Binding Settings.PiperTtsSpeed, Mode=TwoWay}"
+                                Width="180" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ── Character Card Import ── -->
+            <TextBlock Text="CHARACTER CARD IMPORT (SILLYTAVERN V2)" FontSize="10" FontWeight="Bold"
+                       Foreground="#4A4870" Margin="0,8,0,10"/>
+            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Foreground="#9B99C4" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"
+                               Text="Importiere Charaktere aus chub.ai, Rentry oder eigenen Character Card V2 PNG/JSON-Dateien. Setzt Name, System-Prompt, Author's Notes und Lorebook automatisch."/>
+                    <Button Style="{StaticResource GcGhostButtonStyle}"
+                            Content="🎴  Character Card importieren (.png / .json)"
+                            Command="{Binding ImportCharacterCardCommand}"
+                            HorizontalAlignment="Left" Padding="14,8"/>
+                </StackPanel>
+            </Border>
+
+            <!-- ── Document RAG ── -->
+            <TextBlock Text="WISSENS-RAG (DOKUMENT-IMPORT)" FontSize="10" FontWeight="Bold"
+                       Foreground="#4A4870" Margin="0,8,0,10"/>
+            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Foreground="#9B99C4" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"
+                               Text="Importiere beliebige Textdokumente (TXT, MD, CSV, JSON, PDF*) als semantische Wissensbasis. Yukis Antworten werden automatisch mit relevanten Passagen angereichert (*PDF: PdfPig.dll in App-Ordner ablegen)."/>
+                    <Button Style="{StaticResource GcGhostButtonStyle}"
+                            Content="📚  Dokument(e) importieren"
+                            Command="{Binding ImportDocumentCommand}"
+                            HorizontalAlignment="Left" Padding="14,8" Margin="0,0,0,8"/>
+                    <TextBlock Foreground="#4A4870" FontSize="11"
+                               Text="{Binding Rag.ChunkCount, StringFormat='Indexierte Chunks: {0}'}"
+                               Visibility="{Binding Rag.Ready, Converter={StaticResource BoolToVisibilityConverter}}"/>
                 </StackPanel>
             </Border>
 

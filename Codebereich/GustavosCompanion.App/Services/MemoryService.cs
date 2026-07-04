@@ -17,6 +17,7 @@ public sealed class MemoryService
 {
     private readonly string _path;
     private List<MemoryEntry> _entries = [];
+    private readonly object _lock = new();
     private static readonly JsonSerializerOptions _opts = new()
     {
         WriteIndented = false,
@@ -35,7 +36,7 @@ public sealed class MemoryService
 
     // ── Public API ────────────────────────────────────────────────────────────
 
-    public int Count => _entries.Count;
+    public int Count { get { lock (_lock) { return _entries.Count; } } }
 
     /// <summary>
     /// Inject the most recent memories as a system-prompt block.
@@ -43,12 +44,15 @@ public sealed class MemoryService
     /// </summary>
     public string BuildContextBlock(int maxEntries = 30)
     {
-        if (_entries.Count == 0) return string.Empty;
+        List<MemoryEntry> snapshot;
+        lock (_lock) { snapshot = [.. _entries]; }
+
+        if (snapshot.Count == 0) return string.Empty;
 
         // Prune: entries older than 90 days with weight=1 are considered stale
         var cutoff = DateTime.UtcNow.AddDays(-90);
 
-        var recent = _entries
+        var recent = snapshot
             .Where(e => e.Weight > 1 || e.When > cutoff)
             .OrderByDescending(e => e.Weight * 2.0 - (DateTime.UtcNow - e.When).TotalDays * 0.1)
             .Take(maxEntries);
@@ -93,43 +97,49 @@ public sealed class MemoryService
             var facts = JsonSerializer.Deserialize<List<string>>(json);
             if (facts == null || facts.Count == 0) return;
 
-            foreach (var fact in facts)
+            lock (_lock)
             {
-                var trimmed = fact.Trim();
-                if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length < 4) continue;
-
-                // Reinforce existing similar memories instead of duplicating
-                var existing = FindSimilar(trimmed);
-                if (existing != null)
+                foreach (var fact in facts)
                 {
-                    existing.Weight = Math.Min(10, existing.Weight + 1);
-                    existing.When   = DateTime.UtcNow;
-                    continue;
-                }
-                _entries.Add(new MemoryEntry { Fact = trimmed, When = DateTime.UtcNow, Weight = 1 });
-            }
+                    var trimmed = fact.Trim();
+                    if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length < 4) continue;
 
-            // Cap at 200 entries — remove lowest-weight oldest first
-            if (_entries.Count > 200)
-                _entries = [.. _entries.OrderByDescending(e => e.Weight).ThenByDescending(e => e.When).Take(200)];
+                    // Reinforce existing similar memories instead of duplicating
+                    var existing = FindSimilarNoLock(trimmed);
+                    if (existing != null)
+                    {
+                        existing.Weight = Math.Min(10, existing.Weight + 1);
+                        existing.When   = DateTime.UtcNow;
+                        continue;
+                    }
+                    _entries.Add(new MemoryEntry { Fact = trimmed, When = DateTime.UtcNow, Weight = 1 });
+                }
+
+                // Cap at 200 entries — remove lowest-weight oldest first
+                if (_entries.Count > 200)
+                    _entries = [.. _entries.OrderByDescending(e => e.Weight).ThenByDescending(e => e.When).Take(200)];
+            }
 
             Save();
         }
         catch { /* memory extraction must never crash */ }
     }
 
-    public IReadOnlyList<MemoryEntry> GetEntries() =>
-        [.. _entries.OrderByDescending(e => e.Weight * 2 - (DateTime.UtcNow - e.When).TotalDays * 0.05)];
+    public IReadOnlyList<MemoryEntry> GetEntries()
+    {
+        lock (_lock)
+            return [.. _entries.OrderByDescending(e => e.Weight * 2 - (DateTime.UtcNow - e.When).TotalDays * 0.05)];
+    }
 
     public void DeleteEntry(MemoryEntry entry)
     {
-        _entries.Remove(entry);
+        lock (_lock) { _entries.Remove(entry); }
         Save();
     }
 
     public void Clear()
     {
-        _entries.Clear();
+        lock (_lock) { _entries.Clear(); }
         Save();
     }
 
@@ -140,25 +150,25 @@ public sealed class MemoryService
     public int BulkImport(IEnumerable<string> facts)
     {
         int added = 0;
-        foreach (var fact in facts)
+        lock (_lock)
         {
-            var trimmed = fact.Trim();
-            if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length < 4) continue;
-            var existing = FindSimilar(trimmed);
-            if (existing != null)
+            foreach (var fact in facts)
             {
-                existing.Weight = Math.Min(10, existing.Weight + 1);
-                continue;
+                var trimmed = fact.Trim();
+                if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length < 4) continue;
+                var existing = FindSimilarNoLock(trimmed);
+                if (existing != null)
+                {
+                    existing.Weight = Math.Min(10, existing.Weight + 1);
+                    continue;
+                }
+                _entries.Add(new MemoryEntry { Fact = trimmed, When = DateTime.UtcNow, Weight = 1 });
+                added++;
             }
-            _entries.Add(new MemoryEntry { Fact = trimmed, When = DateTime.UtcNow, Weight = 1 });
-            added++;
-        }
-        if (added > 0)
-        {
-            if (_entries.Count > 200)
+            if (added > 0 && _entries.Count > 200)
                 _entries = [.. _entries.OrderByDescending(e => e.Weight).ThenByDescending(e => e.When).Take(200)];
-            Save();
         }
+        if (added > 0) Save();
         return added;
     }
 
@@ -175,7 +185,7 @@ public sealed class MemoryService
 
     // ── Private ───────────────────────────────────────────────────────────────
 
-    private MemoryEntry? FindSimilar(string fact)
+    private MemoryEntry? FindSimilarNoLock(string fact)
     {
         var lower = fact.ToLowerInvariant();
         var words = lower.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -199,17 +209,20 @@ public sealed class MemoryService
         {
             if (!File.Exists(_path)) return;
             var json = File.ReadAllText(_path);
-            _entries = JsonSerializer.Deserialize<List<MemoryEntry>>(json, _opts) ?? [];
+            lock (_lock)
+                _entries = JsonSerializer.Deserialize<List<MemoryEntry>>(json, _opts) ?? [];
         }
-        catch { _entries = []; }
+        catch { lock (_lock) { _entries = []; } }
     }
 
     private void Save()
     {
         try
         {
+            List<MemoryEntry> snapshot;
+            lock (_lock) { snapshot = [.. _entries]; }
             var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_entries, _opts));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot, _opts));
             File.Move(tmp, _path, overwrite: true);
         }
         catch { }

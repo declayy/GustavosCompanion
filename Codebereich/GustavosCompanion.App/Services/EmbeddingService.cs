@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -12,6 +13,9 @@ public sealed class EmbeddingService
     private string _host  = "http://localhost:11434";
     private string _model = "nomic-embed-text";
 
+    // Avoids re-embedding the same text multiple times within a session (e.g. repeated queries).
+    private readonly ConcurrentDictionary<string, float[]> _cache = new(StringComparer.Ordinal);
+
     public void Configure(string host, string? model = null)
     {
         if (!string.IsNullOrWhiteSpace(host)) _host = host.TrimEnd('/');
@@ -22,6 +26,7 @@ public sealed class EmbeddingService
     public async Task<float[]?> EmbedAsync(string text, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
+        if (_cache.TryGetValue(text, out var cached)) return cached;
         try
         {
             var payload = new { model = _model, input = text };
@@ -40,6 +45,7 @@ public sealed class EmbeddingService
                 var vec = new float[first.GetArrayLength()];
                 int i = 0;
                 foreach (var v in first.EnumerateArray()) vec[i++] = v.GetSingle();
+                _cache[text] = vec;
                 return vec;
             }
             return null;
