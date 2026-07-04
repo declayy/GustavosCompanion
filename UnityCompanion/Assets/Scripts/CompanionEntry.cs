@@ -20,24 +20,28 @@ using UnityEngine;
 [RequireComponent(typeof(CharacterConfigApplier))]
 [RequireComponent(typeof(BoneAnimator))]
 [RequireComponent(typeof(BackgroundController))]
+[RequireComponent(typeof(OutfitController))]
+[RequireComponent(typeof(DazPhysicsSetup))]
 public class CompanionEntry : MonoBehaviour
 {
     PipeServer             _pipe;
     VrmLoader              _vrmLoader;
     DazCharacterLoader     _dazLoader;
-    EmotionController      _emotion;      // VRM emotion controller
-    DazEmotionController   _dazEmotion;  // DAZ emotion controller
-    IdleAnimator           _idle;         // VRM idle animator
-    DazIdleAnimator        _dazIdle;     // DAZ idle animator
+    EmotionController      _emotion;
+    DazEmotionController   _dazEmotion;
+    IdleAnimator           _idle;
+    DazIdleAnimator        _dazIdle;
     CharacterConfigApplier _config;
     BoneAnimator           _boneAnim;
     BackgroundController   _background;
+    OutfitController       _outfit;
+    DazPhysicsSetup        _physics;
     OrbitController        _orbit;
     Camera                 _cam;
     Transform              _orbitPivot;
     Light                  _keyLight, _fillLight, _rimLight;
 
-    bool _isDazMode = false; // true when DAZ character is active
+    bool _isDazMode = false;
 
     void Awake()
     {
@@ -51,6 +55,8 @@ public class CompanionEntry : MonoBehaviour
         _config     = GetComponent<CharacterConfigApplier>();
         _boneAnim   = GetComponent<BoneAnimator>();
         _background = GetComponent<BackgroundController>();
+        _outfit     = GetComponent<OutfitController>();
+        _physics    = GetComponent<DazPhysicsSetup>();
 
         _pipe.LineReceived += OnCommand;
 
@@ -121,6 +127,9 @@ public class CompanionEntry : MonoBehaviour
         // DAZ body morphs (anatomy) — apply via DazEmotionController BlendShape map
         // CharacterConfigApplier needs the SkinnedMeshRenderer reference for material colors
         _config.SetDazRenderers(_dazLoader.Renderers);
+
+        _outfit.SetCharacter(character);
+        _physics.SetCharacter(character);
 
         AutoFitCamera(character);
         _pipe.Send("{\"event\":\"dazLoaded\",\"mode\":\"DAZ_Genesis9\"}");
@@ -302,10 +311,9 @@ public class CompanionEntry : MonoBehaviour
                 break;
 
             case "setOutfit":
-                // Outfit switching requires mesh variants — send acknowledgement
                 var outfitName = msg["outfit"]?.Value<string>() ?? "casual";
+                _outfit?.SetOutfit(outfitName);
                 _pipe.Send($"{{\"event\":\"outfitChanged\",\"outfit\":{JsonConvert.SerializeObject(outfitName)}}}");
-                Debug.Log($"[CompanionEntry] Outfit: {outfitName} (mesh variants not yet wired)");
                 break;
         }
     }

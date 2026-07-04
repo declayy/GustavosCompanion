@@ -194,6 +194,10 @@ public sealed class UnityBridge : IDisposable
     public void LoadVrm(string path)
         => Send(new { cmd = "loadVrm", path });
 
+    /// Switch the character's active outfit (DAZ mesh visibility groups).
+    public void SetOutfit(string outfitName)
+        => Send(new { cmd = "setOutfit", outfit = outfitName });
+
     // ── Send commands ─────────────────────────────────────────────────────
 
     /// Fire-and-forget send (existing behavior, used by most callers).

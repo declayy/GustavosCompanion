@@ -105,6 +105,16 @@ public static class ConversationMoodService
         _                          => string.Empty,
     };
 
+    /// Suggest an outfit that matches the detected mood.
+    public static string SuggestedOutfit(ConversationMood mood) => mood switch
+    {
+        ConversationMood.Intimate  => "lingerie",
+        ConversationMood.Romantic  => "dress",
+        ConversationMood.Technical => "casual",
+        ConversationMood.Creative  => "casual",
+        _                          => "casual",
+    };
+
     private static int Score(string text, string[] keywords)
     {
         int score = 0;

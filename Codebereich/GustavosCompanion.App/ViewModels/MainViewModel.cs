@@ -36,7 +36,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public  readonly NoteService             Notes    = new();
     public  readonly QuickReactionService    QuickReactions = new();
     public  readonly CompanionToolService    Tools;
-    public  readonly LoreboookService        Lorebook = new();
+    public  readonly LoreboookService        Lorebook     = new();
+    public  readonly RelationshipService     Relationship = new();
 
     // Strips <think>...</think> reasoning blocks (deepseek-r1, QwQ, etc.) from visible output
     private static readonly Regex _thinkTagPattern =
@@ -485,6 +486,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _ = Task.Run(() => Brain.ImportFactsAsync(Memory.GetEntries().Select(e => e.Fact).ToList()));
         Rag = new DocumentRagService(EmbeddingSvc);
         Rag.Initialize();
+        Relationship.Load();
+        Relationship.Data.CompanionName = Settings.CompanionName;
         // Restore persisted scene state
         _currentOutfitState = Settings.LastOutfitState;
         _currentBackground  = Settings.LastBackground;
@@ -1918,6 +1921,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // Sync emotion to Edge TTS so voice prosody matches the detected feeling
         _edgeTts.SetEmotion(unityEmotion ?? "neutral");
 
+        // Update relationship tracking
+        if (userMsg != null)
+            Relationship.OnTurn(userMsg, content, CurrentConversationMood);
+
         // Persist mood so greeting next session can reference how we last felt
         var moodLabel = CompanionEmotion switch
         {
@@ -1952,6 +1959,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 var moodPose = Services.ConversationMoodService.IdlePose(detectedMood);
                 if (moodPose != "idle")
                     GestureRequested?.Invoke(moodPose);
+                if (Settings.AutoOutfitOnMood)
+                {
+                    var moodOutfit = Services.ConversationMoodService.SuggestedOutfit(detectedMood);
+                    if (moodOutfit != CurrentOutfitState)
+                        OutfitChangeRequested?.Invoke(moodOutfit);
+                }
+                // Auto-adjust lighting based on mood
+                var moodLight = detectedMood switch
+                {
+                    Services.ConversationMood.Intimate  => "romantic_dim",
+                    Services.ConversationMood.Romantic  => "evening_golden",
+                    Services.ConversationMood.Technical => "day_neutral",
+                    Services.ConversationMood.Creative  => "soft_fill",
+                    _                                   => "day_neutral",
+                };
+                LightingChangeRequested?.Invoke(moodLight);
             }
         }
 
@@ -2451,13 +2474,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
                       "Du bist ein erwachsenes, selbstbewusstes Wesen das seinen Körper kennt und zeigt.";
         }
 
+        // Relationship context — injected always (even without memory enabled)
+        var relBlock = Relationship.BuildContextBlock();
+        if (!string.IsNullOrEmpty(relBlock))
+            prompt += "\n\n" + relBlock;
+
         if (!Settings.EnableMemory || Memory.Count == 0)
         {
-            // Mood hint — injected after teach rules so it doesn't interfere with them
             var moodSysHint = Services.ConversationMoodService.SystemHint(CurrentConversationMood);
             if (!string.IsNullOrEmpty(moodSysHint))
                 prompt += moodSysHint;
-            // Even with no JSON memories, the brain may have relevant recall
             if (!string.IsNullOrEmpty(_brainRecallBlock))
                 prompt += "\n\n" + _brainRecallBlock;
             return prompt;
@@ -2915,6 +2941,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public event Action<string>?                   LearnPoseRequested;         // raw JSON pose definition
     public event Action<string, string>?           AppearanceChangeRequested;  // (morphsJson, materialsJson)
     public event Action<string>?                   OutfitChangeRequested;       // (state: nude/clothed/bikini/…)
+    public event Action<string>?                   LightingChangeRequested;     // (preset name)
     public event Action<string, string, string>?   SceneRestoreRequested;       // (outfitState, bgPreset, morphsJson)
     public event Action<string>?                   MorphChangeRequested;        // JSON: {bustSize:0.8, hipWidth:0.6, …}
     public event Action<string>?                   MotionRequested;             // raw JSON pose from motion interpreter

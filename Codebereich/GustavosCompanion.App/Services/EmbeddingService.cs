@@ -11,7 +11,7 @@ public sealed class EmbeddingService
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
     private string _host  = "http://localhost:11434";
-    private string _model = "nomic-embed-text";
+    private string _model = "mxbai-embed-large"; // 512-dim, SOTA retrieval model (2024)
 
     // Avoids re-embedding the same text multiple times within a session (e.g. repeated queries).
     private readonly ConcurrentDictionary<string, float[]> _cache = new(StringComparer.Ordinal);

@@ -171,6 +171,7 @@ public partial class Companion3D : UserControl
         vm.MorphChangeRequested       += OnMorphChangeRequested;
         vm.MotionRequested            += OnMotionRequested;
         vm.UnityCommandRequested      += OnUnityCommandRequested;
+        vm.LightingChangeRequested    += preset => _bridge?.Send(new { cmd = "setLighting", preset });
     }
 
     void OnUnityCommandRequested(object cmd)

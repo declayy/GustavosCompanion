@@ -135,9 +135,10 @@ public class CompanionSettings
     public string HiresUpscaler    { get; set; } = "R-ESRGAN 4x+";
 
     // ── Scene persistence ──────────────────────────────────────────────────────
-    public string LastOutfitState  { get; set; } = "clothed";
-    public string LastBackground   { get; set; } = "studio";
-    public string LastMoodLabel    { get; set; } = "";   // persisted companion mood between sessions
+    public string LastOutfitState   { get; set; } = "casual";
+    public string LastBackground    { get; set; } = "studio";
+    public string LastMoodLabel     { get; set; } = "";
+    public bool   AutoOutfitOnMood  { get; set; } = false;
 
     // ── Image generation — explicit mode ──────────────────────────────────────
     public bool ExplicitImagesEnabled { get; set; } = false;
