@@ -86,6 +86,9 @@ public sealed class RelationshipService
 
         // Adjust metrics by mood
         var rng = Random.Shared;
+        // Check for negative language (insults, frustration, dismissiveness)
+        bool hasNegative = HasNegativeTone(userMsg + " " + assistantMsg);
+
         float intimacyDelta = mood switch
         {
             ConversationMood.Intimate  => (float)(0.3 + rng.NextDouble() * 0.9),
@@ -107,6 +110,14 @@ public sealed class RelationshipService
             ConversationMood.Creative  => 0.15f,
             _                                 => 0.05f,
         };
+
+        // Negative tone reduces trust and affection — makes relationship feel real
+        if (hasNegative)
+        {
+            intimacyDelta   -= (float)(0.2 + rng.NextDouble() * 0.3);
+            trustDelta      -= (float)(0.3 + rng.NextDouble() * 0.4);
+            affectionDelta  -= (float)(0.2 + rng.NextDouble() * 0.3);
+        }
 
         Data.Intimacy  = Math.Clamp(Data.Intimacy  + intimacyDelta,  0f, 100f);
         Data.Trust     = Math.Clamp(Data.Trust     + trustDelta,     0f, 100f);
@@ -143,6 +154,17 @@ public sealed class RelationshipService
             (combined.Contains("ich liebe dich") || combined.Contains("i love you")))
             AddMilestone("Liebesgeständnis", "Das erste Liebesgeständnis.");
     }
+
+    private static readonly string[] _negativeTokens =
+    [
+        "idiot", "dumm", "blöd", "scheiß", "hasse", "hass", "hate", "stupid", "dumb", "fuck you",
+        "lass mich in ruhe", "leave me alone", "nerve", "nervt", "ärger", "angry at you",
+        "du bist nutzlos", "useless", "verschwinde", "go away", "shut up", "halt die klappe",
+        "enttäuscht", "disappointed in you", "schlecht", "bad at this"
+    ];
+
+    private static bool HasNegativeTone(string text) =>
+        _negativeTokens.Any(t => text.Contains(t, StringComparison.OrdinalIgnoreCase));
 
     bool HasMilestone(string name) =>
         Data.Milestones.Any(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase));

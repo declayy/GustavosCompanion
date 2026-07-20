@@ -38,8 +38,8 @@ public class OrbitController : MonoBehaviour
 
     void LateUpdate()
     {
-        // Right-mouse drag to orbit
-        if (Input.GetMouseButton(1))
+        // Left- or right-mouse drag to orbit
+        if (Input.GetMouseButton(0) || Input.GetMouseButton(1))
         {
             _yawTarget   += Input.GetAxis("Mouse X") * orbitSpeed * Time.deltaTime;
             _pitchTarget -= Input.GetAxis("Mouse Y") * orbitSpeed * Time.deltaTime;

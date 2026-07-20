@@ -18,11 +18,77 @@ public class DazIdleAnimator : MonoBehaviour
     Quaternion _gazeTarget  = Quaternion.identity;
     Quaternion _gazeCurrent = Quaternion.identity;
 
+    // Forced gaze override (from [LOOK:] directive)
+    float      _gazeOverrideRemaining = 0f;
+    Quaternion _gazeOverrideTarget    = Quaternion.identity;
+
     int   _blinkPhase;
     float _blinkTimer;
     float _blinkT;
 
     public DazEmotionController Emotion { private get; set; }
+
+    // Pose blending state
+    DazPoseLibrary.BonePose[] _currentPoseFrames = [];
+    DazPoseLibrary.BonePose[] _targetPoseFrames  = [];
+    float _poseBlend;       // 0=current, 1=target
+    float _poseBlendSpeed = 2f;
+    float _poseHoldRemaining = 0f; // seconds left in hold; ≤0 means return to idle
+
+    // Bone transform cache for pose application
+    readonly System.Collections.Generic.Dictionary<HumanBodyBones, Transform> _boneCache = [];
+
+    public void SetPose(string poseName)
+    {
+        var frames = DazPoseLibrary.GetPose(poseName);
+        if (frames == null) return;
+        _currentPoseFrames   = _targetPoseFrames;
+        _targetPoseFrames    = frames;
+        _poseBlend           = 0f;
+        _poseHoldRemaining   = DazPoseLibrary.GetHold(poseName);
+    }
+
+    // Play inline bone pose from [MOTION:] natural-language interpreter
+    public void PlayInlinePose(Newtonsoft.Json.Linq.JObject bones, float holdSeconds = 3.0f)
+    {
+        var frames = new System.Collections.Generic.List<DazPoseLibrary.BonePose>();
+        foreach (var prop in bones)
+        {
+            if (prop.Value is not Newtonsoft.Json.Linq.JArray arr || arr.Count < 3) continue;
+            float ex = arr[0] != null ? (float)arr[0] : 0f;
+            float ey = arr[1] != null ? (float)arr[1] : 0f;
+            float ez = arr[2] != null ? (float)arr[2] : 0f;
+            float w  = arr.Count >= 4 && arr[3] != null ? Mathf.Clamp01((float)arr[3]) : 0.8f;
+            if (System.Enum.TryParse<HumanBodyBones>(prop.Key, true, out var bone)
+                && bone != HumanBodyBones.LastBone)
+            {
+                frames.Add(new DazPoseLibrary.BonePose(bone, new Vector3(ex, ey, ez), w));
+            }
+        }
+        if (frames.Count == 0) return;
+        _currentPoseFrames = _targetPoseFrames;
+        _targetPoseFrames  = frames.ToArray();
+        _poseBlend         = 0f;
+        _poseHoldRemaining = holdSeconds;
+    }
+
+    /// Override the idle saccadic gaze for a set duration.
+    /// direction: "camera", "down", "up", "left", "right", "away", "dreamy"
+    public void SetGaze(string direction, float durationSeconds = 4f)
+    {
+        _gazeOverrideTarget = direction?.ToLowerInvariant() switch
+        {
+            "camera" or "at_camera"    => Quaternion.Euler(0f, 0f, 0f),
+            "down"                     => Quaternion.Euler(15f, 0f, 0f),
+            "up"                       => Quaternion.Euler(-12f, 0f, 0f),
+            "left"  or "side_left"     => Quaternion.Euler(0f, -20f, 0f),
+            "right" or "side_right"    => Quaternion.Euler(0f, 20f, 0f),
+            "away"                     => Quaternion.Euler(5f, 30f, 0f),
+            "dreamy"                   => Quaternion.Euler(-8f, -15f, 3f),
+            _                          => Quaternion.identity,
+        };
+        _gazeOverrideRemaining = durationSeconds;
+    }
 
     void Awake()
     {
@@ -42,6 +108,15 @@ public class DazIdleAnimator : MonoBehaviour
         _hips       = _animator.GetBoneTransform(HumanBodyBones.Hips);
         _leftArm    = _animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
         _rightArm   = _animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+
+        // Build full bone cache for pose system
+        _boneCache.Clear();
+        foreach (HumanBodyBones bone in System.Enum.GetValues(typeof(HumanBodyBones)))
+        {
+            if (bone == HumanBodyBones.LastBone) continue;
+            var t = _animator.GetBoneTransform(bone);
+            if (t != null) _boneCache[bone] = t;
+        }
     }
 
     void LateUpdate()
@@ -62,14 +137,22 @@ public class DazIdleAnimator : MonoBehaviour
         SetRot(_spine,      breathY * 0.5f,        0f,            swayZ * 0.12f);
         SetRot(_neck,       0f,                    swayY * 0.4f,  0f);
 
-        // Saccadic micro-gaze
-        _gazeTimer -= dt;
-        if (_gazeTimer <= 0f)
+        // Saccadic micro-gaze (suppressed during gaze override)
+        if (_gazeOverrideRemaining > 0f)
         {
-            _gazeTarget = Quaternion.Euler(Random.Range(-4f, 4f), Random.Range(-10f, 10f), 0f);
-            _gazeTimer  = Random.Range(2f, 5f);
+            _gazeOverrideRemaining -= dt;
+            _gazeCurrent = Quaternion.Slerp(_gazeCurrent, _gazeOverrideTarget, dt * 3f);
         }
-        _gazeCurrent = Quaternion.Slerp(_gazeCurrent, _gazeTarget, dt * 4f);
+        else
+        {
+            _gazeTimer -= dt;
+            if (_gazeTimer <= 0f)
+            {
+                _gazeTarget = Quaternion.Euler(Random.Range(-4f, 4f), Random.Range(-10f, 10f), 0f);
+                _gazeTimer  = Random.Range(2f, 5f);
+            }
+            _gazeCurrent = Quaternion.Slerp(_gazeCurrent, _gazeTarget, dt * 4f);
+        }
 
         bool  talking   = Emotion != null && Emotion.IsTalking;
         float talkPhase = Emotion?.TalkPhase ?? 0f;
@@ -83,6 +166,53 @@ public class DazIdleAnimator : MonoBehaviour
         SetRot(_rightArm, 0f, 0f, -(0.08f + Mathf.Sin(_breathPhase) * 0.012f));
 
         UpdateBlink(dt);
+
+        // Pose blending — apply on top of idle animation
+        if (_targetPoseFrames.Length > 0)
+        {
+            _poseBlend = Mathf.MoveTowards(_poseBlend, 1f, dt * _poseBlendSpeed);
+            ApplyPoseBlend(_poseBlend);
+
+            // Auto-return to idle after hold time elapses
+            if (_poseHoldRemaining > 0f)
+            {
+                _poseHoldRemaining -= dt;
+                if (_poseHoldRemaining <= 0f)
+                {
+                    _currentPoseFrames = _targetPoseFrames;
+                    _targetPoseFrames  = [];
+                    _poseBlend         = 1f;
+                }
+            }
+        }
+        else if (_currentPoseFrames.Length > 0)
+        {
+            // Fade return-from-pose back to idle rest rotation
+            _poseBlend = Mathf.MoveTowards(_poseBlend, 0f, dt * _poseBlendSpeed);
+            if (_poseBlend > 0f) ApplyPoseReturnBlend(_poseBlend);
+            else _currentPoseFrames = [];
+        }
+    }
+
+    void ApplyPoseBlend(float t)
+    {
+        foreach (var frame in _targetPoseFrames)
+        {
+            if (!_boneCache.TryGetValue(frame.Bone, out var boneT)) continue;
+            var rot = Quaternion.Euler(frame.EulerOffset);
+            boneT.localRotation = Quaternion.Slerp(boneT.localRotation, rot, t * frame.Weight);
+        }
+    }
+
+    void ApplyPoseReturnBlend(float t)
+    {
+        // t goes from 1→0; blend pose offsets back toward identity (rest)
+        foreach (var frame in _currentPoseFrames)
+        {
+            if (!_boneCache.TryGetValue(frame.Bone, out var boneT)) continue;
+            var poseRot = Quaternion.Euler(frame.EulerOffset);
+            boneT.localRotation = Quaternion.Slerp(Quaternion.identity, poseRot, t * frame.Weight);
+        }
     }
 
     void UpdateBlink(float dt)

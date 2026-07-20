@@ -30,12 +30,14 @@ public class OllamaService : IDisposable
     private string _host          = "http://localhost:11434";
     private string _chatModel     = "dolphin-qwen2.5:7b";
     private string _codingModel   = "qwen2.5-coder:14b";
-    private string _reasoningModel= "deepseek-r1:14b";
-    private string _visionModel   = "llama3.2-vision:11b";
-    private string _fastModel     = "llama3.2:3b";
+    private string _reasoningModel= "qwen3:14b";
+    private string _visionModel   = "minicpm-v:8b";
+    private string _fastModel     = "qwen2.5:3b";
 
     private readonly ResiliencePipeline _resilience;
     public bool IsCircuitOpen { get; private set; }
+    /// Last model selected by smart routing — readable by UI after each response
+    public string LastRoutedModel { get; private set; } = string.Empty;
 
     public OllamaService()
     {
@@ -89,6 +91,59 @@ public class OllamaService : IDisposable
         _reasoningModel= s.ReasoningModel;
         _visionModel   = s.VisionModel;
         _fastModel     = s.FastModel;
+    }
+
+    // ── Smart model routing ───────────────────────────────────────────────────
+    // Detects the intent of the last user message and selects the best local model.
+
+    public enum ChatIntent { Chat, Coding, Reasoning, Fast }
+
+    public string RouteModel(string userMessage)
+    {
+        if (string.IsNullOrWhiteSpace(userMessage)) return _chatModel;
+        var msg = userMessage.ToLowerInvariant();
+
+        // Coding signals: keywords, code block, file extensions
+        bool isCoding = msg.Contains("```")
+            || msg.Contains("code")      || msg.Contains("funktion")   || msg.Contains("function")
+            || msg.Contains("script")    || msg.Contains("programm")   || msg.Contains("klasse")
+            || msg.Contains("class")     || msg.Contains("fehler")     || msg.Contains("error")
+            || msg.Contains("bug")       || msg.Contains("kompilier")  || msg.Contains("compile")
+            || msg.Contains(".cs")       || msg.Contains(".py")        || msg.Contains(".ts")
+            || msg.Contains(".js")       || msg.Contains(".json")      || msg.Contains("algorithm")
+            || msg.Contains("debug")     || msg.Contains("refactor")   || msg.Contains("implement")
+            || msg.Contains("methode")   || msg.Contains("variable")   || msg.Contains("schleife")
+            || msg.Contains("array")     || msg.Contains("struct")     || msg.Contains("interface")
+            || msg.Contains("enum")      || msg.Contains("namespace")  || msg.Contains("csharp")
+            || msg.Contains("syntax")    || msg.Contains("exception")  || msg.Contains("ausnahme");
+
+        // Reasoning signals: complex logic, math, planning
+        bool isReasoning = msg.Contains("warum")      || msg.Contains("why")      || msg.Contains("erkläre")
+            || msg.Contains("explain")    || msg.Contains("analyze")    || msg.Contains("analysiere")
+            || msg.Contains("vergleiche") || msg.Contains("compare")    || msg.Contains("unterschied")
+            || msg.Contains("difference") || msg.Contains("strategie")  || msg.Contains("strategy")
+            || msg.Contains("plan")       || msg.Contains("berechne")   || msg.Contains("calculate")
+            || msg.Contains("philosophi") || msg.Contains("hypothes");
+
+        // Fast path: very short queries, greetings, simple yes/no
+        bool isFast = userMessage.Length < 30
+            && (msg.StartsWith("ja") || msg.StartsWith("nein") || msg.StartsWith("ok")
+             || msg.StartsWith("yes") || msg.StartsWith("no")  || msg.Contains("danke")
+             || msg.Contains("thanks") || msg.Contains("hallo") || msg.Contains("hello"));
+
+        if (isCoding)    return _codingModel;
+        if (isReasoning && !isCoding) return _reasoningModel;
+        if (isFast)      return _fastModel;
+        return _chatModel;
+    }
+
+    public ChatIntent DetectIntent(string userMessage)
+    {
+        var model = RouteModel(userMessage);
+        if (model == _codingModel)    return ChatIntent.Coding;
+        if (model == _reasoningModel) return ChatIntent.Reasoning;
+        if (model == _fastModel)      return ChatIntent.Fast;
+        return ChatIntent.Chat;
     }
 
     public async Task<bool> IsAvailableAsync(CancellationToken ct = default)
@@ -244,7 +299,13 @@ public class OllamaService : IDisposable
         var sysPrompt = systemPromptOverride ?? settings.SystemPrompt;
         var messages  = BuildMessages(sysPrompt, history);
         var numKeep   = TokenBudget.Count(sysPrompt) + 4; // preserve system prompt in KV cache
-        var payload   = new { model = _chatModel, messages, stream = true,
+
+        // Smart routing: pick the best model for the detected intent
+        var lastUserMsg = history.LastOrDefault(m => m.Role == "user")?.Content ?? string.Empty;
+        var activeModel = settings.SmartRouting ? RouteModel(lastUserMsg) : _chatModel;
+        LastRoutedModel = activeModel;
+
+        var payload   = new { model = activeModel, messages, stream = true,
                               options = new { temperature    = settings.Temperature,
                                               repeat_penalty = 1.1,
                                               top_p          = 0.9,
@@ -282,6 +343,15 @@ public class OllamaService : IDisposable
         }
 
         var tokenCount = 0;
+        // Filter <think>…</think> blocks emitted by reasoning models — unless the user
+        // explicitly enabled ShowThinkingBlocks in settings to see the chain-of-thought.
+        bool isReasoningModel = activeModel == _reasoningModel
+            || activeModel.Contains("qwen3",       StringComparison.OrdinalIgnoreCase)
+            || activeModel.Contains("deepseek-r1", StringComparison.OrdinalIgnoreCase)
+            || activeModel.Contains("qwq",         StringComparison.OrdinalIgnoreCase);
+        bool filterThink = isReasoningModel && !settings.ShowThinkingBlocks;
+        bool inThink     = false;
+
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream);
 
@@ -297,11 +367,22 @@ public class OllamaService : IDisposable
                 token = chunk?.Message?.Content ?? string.Empty;
             }
             catch { continue; }
-            if (!string.IsNullOrEmpty(token)) { tokenCount++; yield return token; }
+            if (string.IsNullOrEmpty(token)) continue;
+
+            if (filterThink)
+            {
+                // <think> and </think> arrive as dedicated tokens in qwen3/deepseek-r1
+                if (token.Contains("<think>",  StringComparison.OrdinalIgnoreCase)) { inThink = true;  continue; }
+                if (token.Contains("</think>", StringComparison.OrdinalIgnoreCase)) { inThink = false; continue; }
+                if (inThink) continue;
+            }
+
+            tokenCount++;
+            yield return token;
         }
 
         log.Information("StreamChat done: {Tokens} tokens in {Ms}ms (model={Model})",
-            tokenCount, sw.ElapsedMilliseconds, _chatModel);
+            tokenCount, sw.ElapsedMilliseconds, activeModel);
         response.Dispose();
     }
 
@@ -488,6 +569,8 @@ public class OllamaService : IDisposable
                 ["temperature"]    = settings.Temperature,
                 ["repeat_penalty"] = 1.1,
                 ["top_p"]          = 0.9,
+                ["top_k"]          = 50,
+                ["min_p"]          = 0.05,
                 ["num_ctx"]        = settings.MaxContextTokens,
                 ["num_keep"]       = numKeepStream
             }
@@ -501,6 +584,12 @@ public class OllamaService : IDisposable
             var errBody = await ReadErrorBodyAsync(response, ct);
             throw new InvalidOperationException(FriendlyHttpError(response, errBody, _codingModel));
         }
+
+        bool isAgentReasoningModel = _codingModel.Contains("qwen3", StringComparison.OrdinalIgnoreCase)
+                                  || _codingModel.Contains("deepseek-r1", StringComparison.OrdinalIgnoreCase)
+                                  || _codingModel.Contains("qwq", StringComparison.OrdinalIgnoreCase);
+        bool filterAgentThink = isAgentReasoningModel && !settings.ShowThinkingBlocks;
+        bool agentInThink = false;
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream);
@@ -516,7 +605,16 @@ public class OllamaService : IDisposable
                 token = chunk?.Message?.Content ?? string.Empty;
             }
             catch { continue; }
-            if (!string.IsNullOrEmpty(token)) yield return token;
+            if (string.IsNullOrEmpty(token)) continue;
+
+            if (filterAgentThink)
+            {
+                if (token.Contains("<think>",  StringComparison.OrdinalIgnoreCase)) { agentInThink = true;  continue; }
+                if (token.Contains("</think>", StringComparison.OrdinalIgnoreCase)) { agentInThink = false; continue; }
+                if (agentInThink) continue;
+            }
+
+            yield return token;
         }
     }
 

@@ -75,6 +75,30 @@ public class OutfitController : MonoBehaviour
                            "nail", "panty", "underwear" },
             hide:  new[] { "shirt", "top", "pant", "trouser", "dress", "skirt",
                            "jacket", "coat", "bra", "swimwear", "genitalia" }),
+
+        ["sportswear"] = new OutfitDef(
+            show:  new[] { "body", "skin", "face", "head", "hair", "eye", "teeth",
+                           "nail", "sport", "gym", "legging", "top", "shoe", "sock", "bra" },
+            hide:  new[] { "dress", "skirt", "jacket", "coat", "pant", "trouser",
+                           "swimwear", "bikini", "genitalia", "nipple" }),
+
+        ["pajamas"] = new OutfitDef(
+            show:  new[] { "body", "skin", "face", "head", "hair", "eye", "teeth",
+                           "nail", "pajama", "pyjama", "nightwear", "shirt", "top", "pant" },
+            hide:  new[] { "dress", "skirt", "jacket", "coat", "swimwear",
+                           "bikini", "shoe", "boot", "genitalia", "nipple" }),
+
+        ["formal"] = new OutfitDef(
+            show:  new[] { "body", "skin", "face", "head", "hair", "eye", "teeth",
+                           "nail", "dress", "formal", "gown", "suit", "jacket", "shoe", "bra" },
+            hide:  new[] { "shirt", "pant", "trouser", "swimwear", "bikini",
+                           "casual", "genitalia", "nipple" }),
+
+        ["kimono"] = new OutfitDef(
+            show:  new[] { "body", "skin", "face", "head", "hair", "eye", "teeth",
+                           "nail", "kimono", "yukata", "obi", "tabi", "geta" },
+            hide:  new[] { "shirt", "top", "pant", "trouser", "dress", "shoe",
+                           "swimwear", "bikini", "jacket", "coat", "genitalia", "nipple" }),
     };
 
     // ── State ─────────────────────────────────────────────────────────────────

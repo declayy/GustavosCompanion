@@ -85,8 +85,10 @@ public partial class ChatMessage : ObservableObject
 
     // ── Message swipes (SillyTavern-style alternative responses) ─────────────────
     // Stores alternatives generated via the Regenerate command so the user can browse them.
+    // SwipeIndex=0 = original content (_originalContent), SwipeIndex=N = Swipes[N-1].
     public List<string> Swipes          { get; } = [];
-    [ObservableProperty] private int _swipeIndex; // 0 = current content; >0 = alternatives
+    [ObservableProperty] private int _swipeIndex; // 0 = original; >0 = alternatives
+    private string? _originalContent; // saved when first navigating away from index 0
 
     public bool HasSwipes    => Swipes.Count > 0;
     public bool CanSwipeLeft  => SwipeIndex > 0;
@@ -106,13 +108,18 @@ public partial class ChatMessage : ObservableObject
     {
         if (SwipeIndex <= 0) return false;
         SwipeIndex--;
-        Content = SwipeIndex == 0 ? Swipes.FirstOrDefault() ?? Content : Swipes[SwipeIndex - 1];
+        // Index 0 restores the original content (saved before we first navigated right).
+        Content = SwipeIndex == 0 ? (_originalContent ?? Content) : Swipes[SwipeIndex - 1];
         return true;
     }
 
     /// Navigate to next stored alternative, or trigger new generation via RegenerateCommand.
     public bool SwipeRight()
     {
+        // Save original content before navigating away from it for the first time.
+        if (SwipeIndex == 0 && _originalContent == null)
+            _originalContent = Content;
+
         if (SwipeIndex < Swipes.Count)
         {
             SwipeIndex++;
@@ -129,6 +136,9 @@ public partial class ChatMessage : ObservableObject
     // ── Day separator (set by MainViewModel when date changes between messages) ───
     public bool   ShowDaySeparator { get; set; }
     public string DayLabel         { get; set; } = string.Empty;
+
+    // ── Smart routing tag — which Ollama model generated this response ───────────
+    [ObservableProperty] private string? _modelTag;
 
     // ── Live word counter (updates as tokens stream in) ──────────────────────────
     public int WordCount => string.IsNullOrWhiteSpace(Content)

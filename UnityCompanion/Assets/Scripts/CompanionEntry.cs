@@ -178,10 +178,16 @@ public class CompanionEntry : MonoBehaviour
         try { msg = JObject.Parse(json); }
         catch { return; }
 
-        string cmd = msg["cmd"]?.Value<string>() ?? "";
+        string cmd   = msg["cmd"]?.Value<string>() ?? "";
+        string msgId = msg["msgId"]?.Value<string>() ?? "";
 
         switch (cmd)
         {
+            case "lipSync":
+                // Real-time amplitude from WPF NAudio metering (0-1 peak level, ~50ms cadence)
+                var amp = msg["amp"]?.Value<float>() ?? 0f;
+                if (_isDazMode) _dazEmotion.SetLipAmp(amp);
+                return; // high-frequency, no ack needed
             case "loadVrm":
                 _isDazMode = false;
                 _vrmLoader.LoadVrm(msg["path"]!.Value<string>()!);
@@ -211,7 +217,9 @@ public class CompanionEntry : MonoBehaviour
                 break;
 
             case "resetCamera":
-                if (_vrmLoader.CurrentInstance != null)
+                if (_isDazMode && _dazLoader.CurrentCharacter != null)
+                    AutoFitCamera(_dazLoader.CurrentCharacter);
+                else if (_vrmLoader.CurrentInstance != null)
                     AutoFitCamera(_vrmLoader.CurrentInstance.gameObject);
                 _orbit?.ResetView();
                 break;
@@ -231,13 +239,38 @@ public class CompanionEntry : MonoBehaviour
                 // Named pose from library
                 if (!string.IsNullOrEmpty(poseName))
                 {
-                    _boneAnim?.PlayPose(poseName, hold);
+                    _boneAnim?.PlayPose(poseName, hold);  // VRM path
+                    if (_isDazMode)
+                    {
+                        // Try built-in DAZ pose first; fall back to learned pose inline
+                        if (DazPoseLibrary.AllPoseNames.Contains(poseName, System.StringComparer.OrdinalIgnoreCase))
+                        {
+                            _dazIdle?.SetPose(poseName);
+                        }
+                        else if (LearnedPoseStore.TryGetPose(poseName, out var learnedBones, out float learnedHold))
+                        {
+                            var inlineObj = new Newtonsoft.Json.Linq.JObject();
+                            foreach (var lb in learnedBones)
+                            {
+                                var euler = lb.LocalRotation.eulerAngles;
+                                // BlendSeconds is a duration (VRM), not a 0-1 weight (DAZ).
+                                // Use 0.9 so learned poses apply fully with a slight idle-breathing mix.
+                                inlineObj[lb.Bone.ToString()] = new Newtonsoft.Json.Linq.JArray(euler.x, euler.y, euler.z, 0.9f);
+                            }
+                            _dazIdle?.PlayInlinePose(inlineObj, learnedHold);
+                        }
+                        else
+                        {
+                            _dazIdle?.SetPose(poseName);  // try anyway (silent no-op if missing)
+                        }
+                    }
                 }
                 // [MOTION:] inline bone dict: {cmd:"playPose", bones:{BoneName:[x,y,z,blend],...}}
                 else if (msg["bones"] is Newtonsoft.Json.Linq.JObject inlineBones)
                 {
                     float inlineHold = msg["hold"]?.Value<float>() ?? 3.0f;
-                    _boneAnim?.PlayInlinePose(inlineBones, inlineHold);
+                    _boneAnim?.PlayInlinePose(inlineBones, inlineHold);  // VRM path
+                    _dazIdle?.PlayInlinePose(inlineBones, inlineHold);   // DAZ path
                 }
                 break;
 
@@ -270,7 +303,15 @@ public class CompanionEntry : MonoBehaviour
                     };
                     LearnedPoseStore.Learn(entry);
                     // Immediately play the new pose so the user sees it
-                    _boneAnim?.PlayPose(entry.name, entry.hold);
+                    _boneAnim?.PlayPose(entry.name, entry.hold);  // VRM path
+                    // DAZ path: convert LearnedBone[] → inline JObject and play
+                    if (_isDazMode && _dazIdle != null)
+                    {
+                        var inlineObj = new Newtonsoft.Json.Linq.JObject();
+                        foreach (var lb in entry.bones)
+                            inlineObj[lb.bone] = new Newtonsoft.Json.Linq.JArray(lb.ex, lb.ey, lb.ez, lb.blend);
+                        _dazIdle.PlayInlinePose(inlineObj, entry.hold);
+                    }
                     _pipe.Send($"{{\"event\":\"poselearned\",\"name\":{JsonConvert.SerializeObject(entry.name)}}}");
                 }
                 break;
@@ -290,7 +331,10 @@ public class CompanionEntry : MonoBehaviour
                 var mappedPose = MapClipNameToPose(clipName);
                 float clipBlend = msg["blendOut"]?.Value<float>() ?? PoseLibrary.GetHold(mappedPose);
                 if (!string.IsNullOrEmpty(mappedPose))
-                    _boneAnim?.PlayPose(mappedPose, clipBlend);
+                {
+                    _boneAnim?.PlayPose(mappedPose, clipBlend);   // VRM path
+                    _dazIdle?.SetPose(mappedPose);                // DAZ path
+                }
                 break;
 
             case "setLighting":
@@ -310,12 +354,32 @@ public class CompanionEntry : MonoBehaviour
                     _config?.ApplySingleMorph(singleMorphName, singleMorphVal);
                 break;
 
+            case "setGaze":
+                var gazeDir      = msg["direction"]?.Value<string>() ?? "camera";
+                var gazeDuration = msg["duration"]?.Value<float>()   ?? 4f;
+                _dazIdle?.SetGaze(gazeDir, gazeDuration);
+                _idle?.SetGaze(gazeDir, gazeDuration);
+                break;
+
             case "setOutfit":
-                var outfitName = msg["outfit"]?.Value<string>() ?? "casual";
+                var outfitRaw  = msg["outfit"]?.Value<string>() ?? "casual";
+                // Map WPF state names → Unity OutfitController names
+                var outfitName = outfitRaw switch
+                {
+                    "nude"         => "naked",
+                    "clothed"      => "casual",
+                    "topless"      => "nude_partial",
+                    "underwear"    => "lingerie",
+                    _              => outfitRaw,
+                };
                 _outfit?.SetOutfit(outfitName);
                 _pipe.Send($"{{\"event\":\"outfitChanged\",\"outfit\":{JsonConvert.SerializeObject(outfitName)}}}");
                 break;
         }
+
+        // Send ack so WPF SendAndWaitAckAsync resolves for any command that included a msgId
+        if (!string.IsNullOrEmpty(msgId))
+            _pipe.Send($"{{\"ack\":{JsonConvert.SerializeObject(msgId)}}}");
     }
 
     // ── Clip name → pose library mapping ─────────────────────────────────────
@@ -382,9 +446,13 @@ public class CompanionEntry : MonoBehaviour
     // ── Camera shot presets ────────────────────────────────────────────────────
     void ApplyCameraShot(string shot)
     {
-        if (_vrmLoader.CurrentInstance == null) return;
+        // Resolve which character to compute bounds for
+        GameObject? targetObj = _isDazMode
+            ? _dazLoader.CurrentCharacter
+            : _vrmLoader.CurrentInstance?.gameObject;
+        if (targetObj == null) return;
 
-        var bounds = ComputeBounds(_vrmLoader.CurrentInstance.gameObject);
+        var bounds = ComputeBounds(targetObj);
         float h    = bounds.size.y;
         var center = bounds.center;
 
@@ -405,19 +473,24 @@ public class CompanionEntry : MonoBehaviour
         var target = new Vector3(center.x, bounds.min.y + h * pivotFrac, center.z);
         _cam.fieldOfView = fov;
 
-        if (shot == "dutch_tilt")
-            _cam.transform.rotation = Quaternion.Euler(0f, 180f, 12f);
-        else if (shot == "over_shoulder")
+        if (shot == "over_shoulder")
         {
             _cam.transform.position = target + new Vector3(-0.3f, 0f, h * dist);
             _cam.transform.LookAt(target + Vector3.right * 0.5f);
+            if (_orbit != null) _orbit.SetTarget(_orbitPivot ?? _cam.transform, h * dist);
             return;
         }
-        else
-            _cam.transform.rotation = Quaternion.identity;
 
+        _cam.transform.rotation = Quaternion.identity;
         _cam.transform.position = target + new Vector3(0f, 0f, h * dist);
         _cam.transform.LookAt(target);
+
+        if (shot == "dutch_tilt")
+        {
+            // Apply roll AFTER LookAt — LookAt zeros the z-rotation, so tilt must come after.
+            var e = _cam.transform.eulerAngles;
+            _cam.transform.eulerAngles = new Vector3(e.x, e.y, 12f);
+        }
 
         if (_orbit != null) _orbit.SetTarget(_orbitPivot ?? _cam.transform, h * dist);
     }

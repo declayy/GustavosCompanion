@@ -148,27 +148,27 @@
                     <TextBlock Text="Coding-Modell (Agent-Modus)" Foreground="#9B99C4" FontSize="12" Margin="0,4,0,4"/>
                     <TextBox Text="{Binding Settings.CodingModel, UpdateSourceTrigger=PropertyChanged}"
                              Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
-                             ToolTip="Wird für Coding/Agent-Modus verwendet. Empfohlen: qwen2.5-coder:14b"/>
+                             ToolTip="Wird für Coding/Agent-Modus verwendet. Empfohlen: qwen2.5-coder:14b (aktuell installiert)"/>
 
                     <TextBlock Text="Reasoning-Modell (Planung)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
                     <TextBox Text="{Binding Settings.ReasoningModel, UpdateSourceTrigger=PropertyChanged}"
                              Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
-                             ToolTip="Für komplexes Planen und Reasoning. Empfohlen: deepseek-r1:14b"/>
+                             ToolTip="Für komplexes Planen und Reasoning. Empfohlen: qwen3:14b"/>
 
                     <TextBlock Text="Vision-Modell (Bilder)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
                     <TextBox Text="{Binding Settings.VisionModel, UpdateSourceTrigger=PropertyChanged}"
                              Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
-                             ToolTip="Für Bildbeschreibung. Empfohlen: llama3.2-vision:11b"/>
+                             ToolTip="Für Bildbeschreibung. Empfohlen: minicpm-v:8b"/>
 
                     <TextBlock Text="Fast-Modell (Extraktion)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
                     <TextBox Text="{Binding Settings.FastModel, UpdateSourceTrigger=PropertyChanged}"
                              Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
-                             ToolTip="Schnelles Modell für Gedächtnis-Extraktion und Zusammenfassung. Empfohlen: llama3.2:3b"/>
+                             ToolTip="Schnelles Modell für Gedächtnis-Extraktion und Zusammenfassung. Empfohlen: qwen2.5:3b"/>
 
                     <TextBlock Text="Embedding-Modell (Gedächtnis)" Foreground="#9B99C4" FontSize="12" Margin="0,0,0,4"/>
                     <TextBox Text="{Binding Settings.EmbeddingModel, UpdateSourceTrigger=PropertyChanged}"
                              Style="{StaticResource SettingsTextBoxStyle}" Margin="0,0,0,8"
-                             ToolTip="Für semantisches Gedächtnis. Empfohlen: nomic-embed-text"/>
+                             ToolTip="Für semantisches Gedächtnis. Empfohlen: mxbai-embed-large"/>
 
                     <!-- Model list dropdown -->
                     <ListBox x:Name="ModelList"
@@ -197,6 +197,17 @@
                         <Slider Minimum="4" Maximum="100" SmallChange="2" LargeChange="10"
                                 Value="{Binding Settings.MaxHistoryMessages, Mode=TwoWay}"
                                 Width="200" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Smart Routing -->
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+                        <CheckBox IsChecked="{Binding Settings.SmartRouting, Mode=TwoWay}"
+                                  VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel>
+                            <TextBlock Text="Smart Routing (empfohlen)" Foreground="#C4C2E8" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Foreground="#4A4870" FontSize="11"
+                                       Text="Code-Fragen → Coder-Modell · Komplexe Analyse → Reasoning-Modell · Kurze Antworten → Fast-Modell"/>
+                        </StackPanel>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
@@ -595,7 +606,7 @@
             </Border>
 
             <!-- ── Stimme / TTS ── -->
-            <TextBlock Text="STIMME (WINDOWS SAPI5 TTS)" FontSize="10" FontWeight="Bold"
+            <TextBlock Text="STIMME (SAPI5 FALLBACK)" FontSize="10" FontWeight="Bold"
                        Foreground="#4A4870" Margin="0,8,0,10"/>
 
             <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
@@ -645,6 +656,23 @@
                         <Slider Minimum="0" Maximum="100" SmallChange="5"
                                 Value="{Binding Settings.VoiceVolume, Mode=TwoWay}"
                                 Width="120" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ── Spracherkennung / VAD ── -->
+            <TextBlock Text="SPRACHERKENNUNG (WHISPER VAD)" FontSize="10" FontWeight="Bold"
+                       Foreground="#4A4870" Margin="0,8,0,10"/>
+            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                        <CheckBox IsChecked="{Binding Settings.VadMode, Mode=TwoWay}"
+                                  VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel>
+                            <TextBlock Text="Always-On Spracherkennung (VAD)" Foreground="#C4C2E8" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Foreground="#4A4870" FontSize="11" TextWrapping="Wrap"
+                                       Text="Mikrofon läuft permanent — Whisper erkennt automatisch Sprache und sendet die Nachricht. Nur mit Whisper STT verfügbar."/>
+                        </StackPanel>
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -739,7 +767,72 @@
                             HorizontalAlignment="Left" Padding="14,8" Margin="0,0,0,8"/>
                     <TextBlock Foreground="#4A4870" FontSize="11"
                                Text="{Binding Rag.ChunkCount, StringFormat='Indexierte Chunks: {0}'}"
-                               Visibility="{Binding Rag.Ready, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                               Visibility="{Binding Rag.Ready, Converter={StaticResource BoolToVis}}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- ── Outfit / Stimmung ── -->
+            <TextBlock Text="OUTFIT &amp; STIMMUNG" FontSize="10" FontWeight="Bold"
+                       Foreground="#4A4870" Margin="0,8,0,10"/>
+
+            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                        <CheckBox IsChecked="{Binding Settings.AutoOutfitOnMood, Mode=TwoWay}"
+                                  VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel>
+                            <TextBlock Text="Outfit automatisch an Stimmung anpassen" Foreground="#C4C2E8" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Foreground="#4A4870" FontSize="11"
+                                       Text="Intimate → Lingerie · Romantic → Dress · Standard → Casual"/>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ── Beziehungsstatus ── -->
+            <TextBlock Text="BEZIEHUNG" FontSize="10" FontWeight="Bold"
+                       Foreground="#4A4870" Margin="0,8,0,10"/>
+
+            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="{Binding Relationship.DepthLabel, StringFormat='Stufe: {0}'}"
+                               Foreground="#A78BFA" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                    <DockPanel Margin="0,0,0,4">
+                        <TextBlock DockPanel.Dock="Left"  Text="Intimität" Foreground="#9B99C4" FontSize="12" Width="80"/>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Relationship.Data.Intimacy, StringFormat='{}{0:0}'}"
+                                   Foreground="#C4C2E8" FontSize="12" Width="30" TextAlignment="Right"/>
+                        <ProgressBar Value="{Binding Relationship.Data.Intimacy}" Maximum="100"
+                                     Height="8" VerticalAlignment="Center"
+                                     Foreground="#A78BFA" Background="#2A2840"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,4">
+                        <TextBlock DockPanel.Dock="Left"  Text="Vertrauen" Foreground="#9B99C4" FontSize="12" Width="80"/>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Relationship.Data.Trust, StringFormat='{}{0:0}'}"
+                                   Foreground="#C4C2E8" FontSize="12" Width="30" TextAlignment="Right"/>
+                        <ProgressBar Value="{Binding Relationship.Data.Trust}" Maximum="100"
+                                     Height="8" VerticalAlignment="Center"
+                                     Foreground="#60A5FA" Background="#2A2840"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <TextBlock DockPanel.Dock="Left"  Text="Zuneigung" Foreground="#9B99C4" FontSize="12" Width="80"/>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Relationship.Data.Affection, StringFormat='{}{0:0}'}"
+                                   Foreground="#C4C2E8" FontSize="12" Width="30" TextAlignment="Right"/>
+                        <ProgressBar Value="{Binding Relationship.Data.Affection}" Maximum="100"
+                                     Height="8" VerticalAlignment="Center"
+                                     Foreground="#F472B6" Background="#2A2840"/>
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding Relationship.Data.Milestones}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Foreground="#4A4870" FontSize="11" Margin="0,1">
+                                    <Run Text="• "/>
+                                    <Run Text="{Binding Name}"/>
+                                    <Run Text=" — "/>
+                                    <Run Text="{Binding Desc}"/>
+                                </TextBlock>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 

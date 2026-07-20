@@ -172,6 +172,8 @@ public partial class Companion3D : UserControl
         vm.MotionRequested            += OnMotionRequested;
         vm.UnityCommandRequested      += OnUnityCommandRequested;
         vm.LightingChangeRequested    += preset => _bridge?.Send(new { cmd = "setLighting", preset });
+        // Audio-driven lip sync: amplitude fires ~20x/sec from EdgeTTS NAudio metering
+        vm.TtsAmplitude               += amp => _bridge?.SendLipSync(amp);
     }
 
     void OnUnityCommandRequested(object cmd)
@@ -180,8 +182,16 @@ public partial class Companion3D : UserControl
     void OnGestureRequested(string gesture) =>
         _bridge?.Send(new { cmd = "gesture", name = gesture });
 
-    void OnBackgroundChangeRequested(string type, string value) =>
-        _bridge?.Send(new { cmd = "setBackground", type, value });
+    void OnBackgroundChangeRequested(string type, string value)
+    {
+        // value may encode "@timeOfDay" suffix: "bedroom@sunset"
+        string? timeOfDay = null;
+        var atIdx = value.IndexOf('@');
+        if (atIdx >= 0) { timeOfDay = value[(atIdx + 1)..]; value = value[..atIdx]; }
+        _bridge?.Send(timeOfDay != null
+            ? (object)new { cmd = "setBackground", type, value, timeOfDay }
+            : (object)new { cmd = "setBackground", type, value });
+    }
 
     void OnLearnPoseRequested(string rawJson) =>
         _bridge?.SendRaw(rawJson);
@@ -207,13 +217,13 @@ public partial class Companion3D : UserControl
 
     void OnOutfitChangeRequested(string state)
     {
-        _bridge?.Send(new { cmd = "setOutfit", state });
+        _bridge?.Send(new { cmd = "setOutfit", outfit = state });
         Dispatcher.BeginInvoke(() => OutfitLabel.Text = OutfitEmoji(state));
     }
 
     void OnSceneRestoreRequested(string outfitState, string bgPreset, string morphsJson)
     {
-        _bridge?.Send(new { cmd = "setOutfit",     state = outfitState });
+        _bridge?.Send(new { cmd = "setOutfit", outfit = outfitState });
         _bridge?.Send(new { cmd = "setBackground", type  = "preset", value = bgPreset });
         try
         {

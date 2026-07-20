@@ -8,9 +8,15 @@ namespace GustavosCompanion.App.Services;
 public class VoiceService : IDisposable
 {
     private SpeechSynthesizer? _synth;
-    // Strip action markers *like this*, and all square-bracket command markers
+    // Bold/italic-bold extracted first so **text** content is preserved
+    private static readonly Regex _bold =
+        new(@"\*{2,3}([^*]+)\*{2,3}", RegexOptions.Compiled);
+    // Strip action markers *like this*, command markers, markdown formatting, and emoji
     private static readonly Regex _strip =
-        new(@"\*[^*]+\*|\[[A-Z]+:[^\]]+\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"\*[^*]+\*|\[[A-Z]+:[^\]]+\]|#{1,6}\s|[*_`]{1,3}|[\p{So}\p{Cs}\p{Co}]",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // Collapse multiple spaces after stripping
+    private static readonly Regex _spaces = new(@"\s{2,}", RegexOptions.Compiled);
 
     public bool IsAvailable => _synth != null;
     public bool IsEnabled   { get; set; }
@@ -55,7 +61,7 @@ public class VoiceService : IDisposable
     {
         if (!IsEnabled || _synth == null) return;
 
-        var clean = _strip.Replace(text, " ").Trim();
+        var clean = _spaces.Replace(_strip.Replace(_bold.Replace(text, "$1"), " "), " ").Trim();
         if (clean.Length == 0) return;
 
         _synth.SpeakAsyncCancelAll();

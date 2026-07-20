@@ -14,6 +14,7 @@ public sealed class CompanionToolService
 {
     private readonly Action<object>? _send;
     private readonly DatabaseService? _db;
+    public ImageGenerationService? ImageGen { get; set; }
 
     public CompanionToolService(Action<object>? sendCommand, DatabaseService? db = null)
     {
@@ -31,7 +32,7 @@ public sealed class CompanionToolService
             "Setzt Yukis Gesichtsausdruck und Emotion. Immer aufrufen wenn eine passende Emotion zur Antwort passt.",
             new JsonObject
             {
-                ["emotion"] = Enum("Emotion", "joy","sadness","anger","surprise","disgust","fear","neutral","shy","love","excited","embarrassed","proud"),
+                ["emotion"] = Enum("Emotion", "joy","sadness","anger","surprise","disgust","fear","neutral","shy","love","excited","embarrassed","proud","seductive","playful","confident","curious","dreamy"),
                 ["intensity"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.0, ["maximum"] = 1.0,
                                                  ["description"] = "Stärke der Emotion (0=kaum, 1=maximal)" }
             },
@@ -67,8 +68,9 @@ public sealed class CompanionToolService
             "Wechselt Yukis Outfit. Nur bei Beziehungslevel 5+ verfügbar für intime Outfits.",
             new JsonObject
             {
-                ["outfit"] = Enum("Outfit", "casual","dress","sportswear","pajamas","swimwear",
-                                            "underwear","lingerie","nude","formal","kimono")
+                ["outfit"] = Enum("Outfit",
+                    "casual","dress","sportswear","pajamas","swimwear","bikini",
+                    "lingerie","nude","nude_partial","formal","kimono","schoolgirl","maid")
             },
             ["outfit"]),
 
@@ -76,8 +78,12 @@ public sealed class CompanionToolService
             "Ändert den Hintergrund / die Szene.",
             new JsonObject
             {
-                ["scene"] = Enum("Scene","bedroom","living_room","kitchen","rooftop","park",
-                                         "cafe","library","beach","onsen","study_room"),
+                ["scene"] = Enum("Scene",
+                    "bedroom","living_room","kitchen","rooftop","park",
+                    "cafe","library","beach","onsen","study_room",
+                    "hotel","forest","red_light","dungeon","sakura",
+                    "pool","office","night","space","gym",
+                    "nature","cyber","studio","void"),
                 ["time_of_day"] = Enum("TimeOfDay", "morning","afternoon","evening","night","")
             },
             ["scene"]),
@@ -122,12 +128,60 @@ public sealed class CompanionToolService
                     ["description"] = "Der zu speichernde Wert" },
                 ["category"] = Enum("MemoryCategory", "name","preference","fact","relationship","event")
             },
-            ["key","value"])
+            ["key","value"]),
+
+        BuildTool("play_pose",
+            "Spielt eine benannte Pose aus der vollständigen Pose-Bibliothek (75+ Posen). Für präzise Körperposen besser als play_animation.",
+            new JsonObject
+            {
+                ["name"] = Enum("PoseName",
+                    // basic
+                    "idle","cool","wave","nod","shake","think","excited","shy","alluring_look",
+                    "arms_crossed","hands_on_hips","point","clap","bow","spin","stretch","stretch_back",
+                    "jazz_hands","peace_sign","idol_pose","look_away","embrace_self",
+                    // romantic/intimate
+                    "hip_sway","hip_pop","seductive_lean","chest_forward","lounging","sprawl",
+                    "kneel","present_self","hands_behind_back","over_shoulder_glance",
+                    "crossed_legs_sit","pillow_hug","peek_behind","hair_flip","touch_lips",
+                    // expressive
+                    "thinking_chin","head_tilt","facepalm","hands_up_surprised","hand_on_cheek",
+                    "prayer_hands","victory_pose","thumbs_up","air_guitar","disco_point",
+                    // dynamic
+                    "blow_kiss","head_down","show_back","reach_up","sleep","snuggle_lean",
+                    "head_scratch","write_in_air","remove_hoodie","runway","jump","run_away",
+                    "cartwheel","handstand"),
+                ["hold"] = new JsonObject { ["type"] = "number", ["description"] = "Haltezeit der Pose in Sekunden (default: auto)" }
+            },
+            ["name"]),
+
+        BuildTool("set_body_morphs_bulk",
+            "Setzt mehrere Körper-Morphs gleichzeitig. Effizienter als mehrere set_morph Aufrufe.",
+            new JsonObject
+            {
+                ["morphs"] = new JsonObject
+                {
+                    ["type"]        = "object",
+                    ["description"] = "Morph-Name → Wert (0-1). Bekannte Morphs: bustSize, hipWidth, waistSize, shoulderWidth, height, bodyFat, muscular, slender"
+                }
+            },
+            ["morphs"]),
+
+        BuildTool("generate_image",
+            "Generiert ein Bild per Stable Diffusion (AUTOMATIC1111 lokal). Gibt den Dateipfad des generierten Bildes zurück.",
+            new JsonObject
+            {
+                ["prompt"]          = new JsonObject { ["type"] = "string", ["description"] = "Positiver Prompt auf Englisch" },
+                ["negative_prompt"] = new JsonObject { ["type"] = "string", ["description"] = "Negativer Prompt (optional)" },
+                ["width"]           = new JsonObject { ["type"] = "integer", ["description"] = "Breite in Pixel (default 512)" },
+                ["height"]          = new JsonObject { ["type"] = "integer", ["description"] = "Höhe in Pixel (default 768)" },
+                ["steps"]           = new JsonObject { ["type"] = "integer", ["description"] = "Samplingschritte (default 20)" }
+            },
+            ["prompt"])
     };
 
     // ── Dispatch: execute tool call → Unity command ────────────────────────────
 
-    public async Task DispatchAsync(AgentToolCall call, CancellationToken ct = default)
+    public async Task<string> DispatchAsync(AgentToolCall call, CancellationToken ct = default)
     {
         var log = AppLogger.ForUnity(call.Name);
         log.Debug("Tool call: {Name} args={Args}", call.Name, call.Arguments?.ToJsonString());
@@ -174,7 +228,8 @@ public sealed class CompanionToolService
                     Send(new
                     {
                         cmd       = "setBackground",
-                        scene     = call.Arguments?["scene"]?.GetValue<string>() ?? "bedroom",
+                        type      = "preset",
+                        value     = call.Arguments?["scene"]?.GetValue<string>() ?? "bedroom",
                         timeOfDay = call.Arguments?["time_of_day"]?.GetValue<string>() ?? ""
                     });
                     break;
@@ -210,20 +265,65 @@ public sealed class CompanionToolService
                     {
                         _db?.UpsertMemory(memKey, memVal, memCat);
                         log.Information("Memory saved: [{Cat}] {Key}={Val}", memCat, memKey, memVal);
+                        return $"Erinnerung gespeichert: [{memCat}] {memKey} = {memVal}";
+                    }
+                    return "Erinnerung konnte nicht gespeichert werden (fehlende Felder).";
+
+
+                case "play_pose":
+                    var poseName = call.Arguments?["name"]?.GetValue<string>() ?? "";
+                    if (!string.IsNullOrWhiteSpace(poseName))
+                    {
+                        var poseHoldNode = call.Arguments?["hold"];
+                        if (poseHoldNode != null)
+                            Send(new { cmd = "playPose", name = poseName, hold = poseHoldNode.GetValue<double>() });
+                        else
+                            Send(new { cmd = "playPose", name = poseName });
                     }
                     break;
 
+                case "set_body_morphs_bulk":
+                    var bulkMorphNode = call.Arguments?["morphs"];
+                    if (bulkMorphNode != null)
+                    {
+                        var morphJson = bulkMorphNode.ToJsonString();
+                        Send(new { cmd = "setBodyMorphs", morphs = morphJson });
+                    }
+                    break;
+
+                case "generate_image":
+                    if (ImageGen != null)
+                    {
+                        var imgPrompt = call.Arguments?["prompt"]?.GetValue<string>()          ?? "";
+                        var imgNeg    = call.Arguments?["negative_prompt"]?.GetValue<string>() ?? "";
+                        int imgW      = call.Arguments?["width"]?.GetValue<int>()              ?? 512;
+                        int imgH      = call.Arguments?["height"]?.GetValue<int>()             ?? 768;
+                        int imgSteps  = call.Arguments?["steps"]?.GetValue<int>()              ?? 20;
+                        var imgPath   = await ImageGen.GenerateAsync(imgPrompt, imgNeg, imgW, imgH, imgSteps, ct: ct);
+                        if (imgPath != null)
+                        {
+                            ImageGenerated?.Invoke(imgPath);
+                            log.Information("Image generated: {Path}", imgPath);
+                            return $"Bild generiert und im Chat angezeigt. Pfad: {imgPath}";
+                        }
+                        log.Warning("Image generation failed for prompt: {Prompt}", imgPrompt);
+                        return "Bilderstellung fehlgeschlagen (Stable Diffusion nicht erreichbar oder Fehler).";
+                    }
+                    return "Bilderstellung nicht verfügbar (kein ImageGen-Dienst konfiguriert).";
+
+
                 default:
                     log.Warning("Unknown tool call: {Name}", call.Name);
-                    break;
+                    return $"Unbekannter Tool-Aufruf: {call.Name}";
             }
         }
         catch (Exception ex)
         {
             log.Error(ex, "Tool dispatch failed for {Name}", call.Name);
+            return $"Fehler beim Ausführen von {call.Name}: {ex.Message}";
         }
 
-        await Task.CompletedTask;
+        return "ok";
     }
 
     /// Dispatches all tool calls from an agent turn.
@@ -238,6 +338,9 @@ public sealed class CompanionToolService
 
     /// Raised when the LLM wants to show a desktop notification.
     public event Action<string, string>? NotificationRequested;
+
+    /// Raised when the LLM generates an image — arg is the absolute file path.
+    public event Action<string>? ImageGenerated;
 
     // ── Convenience shortcuts (used by streaming-mode emotion routing) ───────
 
@@ -255,7 +358,8 @@ public sealed class CompanionToolService
     private static readonly HashSet<string> _companionToolNames = new()
     {
         "set_emotion","play_animation","set_lighting","set_outfit",
-        "set_background","set_camera","set_morph","show_notification","save_memory"
+        "set_background","set_camera","set_morph","show_notification","save_memory",
+        "play_pose","set_body_morphs_bulk","generate_image"
     };
 
     public static bool IsCompanionTool(string name) => _companionToolNames.Contains(name);

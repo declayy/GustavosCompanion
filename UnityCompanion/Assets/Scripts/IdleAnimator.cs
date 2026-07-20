@@ -18,12 +18,32 @@ public class IdleAnimator : MonoBehaviour
     Quaternion _gazeTarget = Quaternion.identity;
     Quaternion _gazeCurrent = Quaternion.identity;
 
+    // Forced gaze override (from [LOOK:] directive)
+    float      _gazeOverrideRemaining = 0f;
+    Quaternion _gazeOverrideTarget    = Quaternion.identity;
+
     // Blink state machine: 0=open 1=closing 2=closed 3=opening
     float _blinkTimer;
     int   _blinkPhase;
     float _blinkT;
 
     public EmotionController Emotion { private get; set; }
+
+    public void SetGaze(string direction, float durationSeconds = 4f)
+    {
+        _gazeOverrideTarget = direction?.ToLowerInvariant() switch
+        {
+            "camera" or "at_camera"    => Quaternion.Euler(0f, 0f, 0f),
+            "down"                     => Quaternion.Euler(15f, 0f, 0f),
+            "up"                       => Quaternion.Euler(-12f, 0f, 0f),
+            "left"  or "side_left"     => Quaternion.Euler(0f, -20f, 0f),
+            "right" or "side_right"    => Quaternion.Euler(0f, 20f, 0f),
+            "away"                     => Quaternion.Euler(5f, 30f, 0f),
+            "dreamy"                   => Quaternion.Euler(-8f, -15f, 3f),
+            _                          => Quaternion.identity,
+        };
+        _gazeOverrideRemaining = durationSeconds;
+    }
 
     void Awake()
     {
@@ -65,7 +85,13 @@ public class IdleAnimator : MonoBehaviour
         SetRot(_spine,      breathY * 0.5f, 0f,      swayZ * 0.12f);
         SetRot(_neck,       0f,        swayY * 0.4f, 0f);
 
-        // Update saccadic micro-gaze (random look-shifts every 2–5 s)
+        // Update saccadic micro-gaze (suppressed during gaze override)
+        if (_gazeOverrideRemaining > 0f)
+        {
+            _gazeOverrideRemaining -= dt;
+            _gazeCurrent = Quaternion.Slerp(_gazeCurrent, _gazeOverrideTarget, dt * 3f);
+            goto applyGaze;
+        }
         _gazeTimer -= dt;
         if (_gazeTimer <= 0f)
         {
@@ -76,6 +102,7 @@ public class IdleAnimator : MonoBehaviour
         }
         _gazeCurrent = Quaternion.Slerp(_gazeCurrent, _gazeTarget, dt * 4f);
 
+        applyGaze:
         // Head — talking overrides the idle sway; gaze offset added on top
         bool  talking   = Emotion != null && Emotion.IsTalking;
         float talkPhase = Emotion?.TalkPhase ?? 0f;

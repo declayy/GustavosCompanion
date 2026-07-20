@@ -48,6 +48,8 @@
     <!-- Whisper.net — offline STT, C# wrapper around whisper.cpp (MIT, 2024) -->
     <PackageReference Include="Whisper.net" Version="1.7.4" />
     <PackageReference Include="Whisper.net.Runtime" Version="1.7.4" />
+    <!-- PDF parsing for DocumentRagService — loaded via reflection, zero hard dependency -->
+    <PackageReference Include="PdfPig" Version="0.1.9" />
   </ItemGroup>
 
   <ItemGroup>

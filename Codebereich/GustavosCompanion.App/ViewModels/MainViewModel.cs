@@ -52,7 +52,53 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     // Strips all command markers from displayed message text
     private static readonly Regex _commandMarkersPattern =
-        new(@"\[(BACKGROUND|NEWPOSE|APPEARANCE|OUTFIT|POSE|SAVESCENE|BGIMAGE|EMOTION|MORPH|MOTION):[^\]]*\]\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        new(@"\[(BACKGROUND|NEWPOSE|APPEARANCE|OUTFIT|POSE|SAVESCENE|LOADSCENE|BGIMAGE|IMAGE|EMOTION|MORPH|MOTION|MEMORY|LOOK|CAMERA):[^\]]*\]\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // TTS strip helpers — applied in order so longer patterns take precedence
+    private static readonly System.Text.RegularExpressions.Regex _ttsCodeBlock =
+        new(@"```[\s\S]*?```", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsInlineCode =
+        new(@"`[^`]+`", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsCommandMarker =
+        new(@"\[[A-Z]+:[^\]]+\]", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex _ttsHtmlTag =
+        new(@"<[^>]+>", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsHeading =
+        new(@"#{1,6}\s", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsActionMarker =
+        new(@"\*[^*]+\*", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsBoldItalic =
+        new(@"\*{2,3}([^*]+)\*{2,3}", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsUnderline =
+        new(@"_{1,2}([^_]+)_{1,2}", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsOrphanMarker =
+        new(@"[*_]{1,3}", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsEmoji =
+        new(@"[\p{So}\p{Cs}\p{Co}]", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _ttsSpaces =
+        new(@"\s{2,}", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static string StripForSpeech(string text)
+    {
+        // Code blocks stripped entirely (not spoken)
+        var clean = _ttsCodeBlock.Replace(text, " ");
+        clean = _ttsInlineCode.Replace(clean, " ");
+        // Command markers (directives) stripped entirely
+        clean = _ttsCommandMarker.Replace(clean, " ");
+        clean = _ttsHtmlTag.Replace(clean, " ");
+        clean = _ttsHeading.Replace(clean, " ");
+        // **bold** / ***italic*** → keep inner text (MUST come before single-star action strip)
+        clean = _ttsBoldItalic.Replace(clean, "$1");
+        // _underline_ / __underline__ → keep inner text
+        clean = _ttsUnderline.Replace(clean, "$1");
+        // *action text* → stripped entirely (stage directions, not speech)
+        clean = _ttsActionMarker.Replace(clean, " ");
+        // Orphaned asterisks/underscores
+        clean = _ttsOrphanMarker.Replace(clean, " ");
+        // Emoji
+        clean = _ttsEmoji.Replace(clean, " ");
+        return _ttsSpaces.Replace(clean, " ").Trim();
+    }
 
     // [EMOTION: happy] — AI can explicitly set emotion for precise facial expression control
     private static readonly Regex _emotionMarker =
@@ -66,9 +112,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return _commandMarkersPattern.Replace(content, string.Empty).Trim();
     }
 
-    // [BACKGROUND: preset/bedroom] or [BACKGROUND: color/#1a1a2e] or [BACKGROUND: image/C:/path]
+    // [BACKGROUND: preset/bedroom] or [BACKGROUND: bedroom] or [BACKGROUND: color/#1a1a2e] or [BACKGROUND: image/C:/path]
+    // Supports: [BACKGROUND: bedroom] / [BACKGROUND: preset/bedroom] / [BACKGROUND: bedroom@sunset]
     private static readonly Regex _bgMarker =
-        new(@"\[BACKGROUND:\s*(preset|color|image)/([^\]]{1,300})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        new(@"\[BACKGROUND:\s*(?:(preset|color|image)/)?([a-z0-9_#./\\:]{1,200})(?:@([a-z]{2,12}))?\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // [NEWPOSE: name=xyz | hold=2.5 | Spine:10,0,0,0.5 | Hips:5,0,15,0.4 | ...]
     private static readonly Regex _newPoseMarker =
@@ -90,6 +137,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private static readonly Regex _saveSceneMarker =
         new(@"\[SAVESCENE:\s*([^\]]{2,60})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    // [LOADSCENE: name] — AI restores a previously saved scene by name
+    private static readonly Regex _loadSceneMarker =
+        new(@"\[LOADSCENE:\s*([^\]]{2,60})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     // [MORPH: bustSize=0.8, hipWidth=0.6, waistSize=0.4] — runtime body blend shape changes
     private static readonly Regex _morphMarker =
         new(@"\[MORPH:\s*([^\]]{3,300})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -97,6 +148,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // [MOTION: sie hebt das linke Knie, lehnt den Oberkörper zurück] — natural language → qwen3 → bone JSON
     private static readonly Regex _motionMarker =
         new(@"\[MOTION:\s*([^\]]{5,400})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // [MEMORY: wichtiger Fakt] — AI explicitly stores a fact into persistent memory
+    private static readonly Regex _memoryMarker =
+        new(@"\[MEMORY:\s*([^\]]{4,300})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // [LOOK: camera] — AI controls gaze direction (camera/down/up/left/right/away/dreamy)
+    private static readonly Regex _lookMarker =
+        new(@"\[LOOK:\s*([a-z_]{2,20})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // [CAMERA: shot_name] — AI sets cinematic camera shot (full_body/waist_up/portrait/close_up/over_shoulder/low_angle/high_angle/dutch_tilt)
+    private static readonly Regex _cameraMarker =
+        new(@"\[CAMERA:\s*([a-z_]{2,20})\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public ObservableCollection<ChatMessage> Messages { get; } = [];
 
@@ -127,6 +190,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double            _windowOpacity   = 1.0;
     [ObservableProperty] private string            _currentOutfitState   = "clothed";
     [ObservableProperty] private string            _currentBackground    = "studio";
+    [ObservableProperty] private string?           _generatedImagePath;
     [ObservableProperty] private bool              _showSearch;
     [ObservableProperty] private bool              _showQuickReactions;
     [ObservableProperty] private Services.ConversationMood _currentConversationMood = Services.ConversationMood.Casual;
@@ -291,6 +355,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private DateTime                  _generationStarted;
     private DateTime                  _lastUserMessageTime = DateTime.UtcNow;
     private int                       _streamedTokenCount;
+    // Set to true when streaming TTS pipeline already spoke the response — FinishAssistantTurn skips TTS
+    private bool                      _streamingTtsHandled;
     private int                       _messagesSinceLastTip;   // triggers feature tips every N messages
 
     private static readonly string[] _featureTips =
@@ -331,7 +397,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         "💡 Tipp: Sprachgeschwindigkeit zu schnell? `/voicerate -2` macht mich angenehm langsamer!",
         "💡 Tipp: `/suggest` zeigt dir passende Aktionen zur aktuellen Gesprächsstimmung — probiers aus!",
         "💡 Tipp: `/status` zeigt dir alles auf einem Blick: Ollama, SD-Modell, Stimme, Agent und mehr!",
-        "💡 Tipp: Mit `/describe` oder `Ctrl+D` beschreibe ich das letzte Bild — mit einem Vision-Modell wie llava!",
+        "💡 Tipp: Mit `/describe` oder `Ctrl+D` beschreibe ich das letzte Bild — mit einem Vision-Modell wie minicpm-v!",
+        "💡 Tipp: Bild in der Zwischenablage? `Ctrl+V` im Eingabefeld einfügen — ich analysiere es sofort mit Vision-KI!",
+        "💡 Tipp: Bilddatei direkt ins Eingabefeld ziehen (Drag & Drop) — ich beschreibe es automatisch!",
         "💡 Tipp: `/impersonate Sherlock Holmes` verwandelt mich sofort in einen anderen Charakter — `/impersonate stop` beendet es.",
         "💡 Tipp: `/lora list` zeigt alle verfügbaren LORAs direkt von Stable Diffusion!",
         "💡 Tipp: `/sampler list` holt die aktuelle Sampler-Liste live von A1111 — kein Neustart nötig!",
@@ -419,7 +487,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     // Passive idle poses fired when the companion is idle — outfit-dependent sets
     private static readonly string[] _idlePoses =
-        ["head_tilt", "stretch", "peek", "sway", "idle", "cool", "hair_stroke", "wink", "shrug"];
+        ["tilt_head", "stretch", "peek", "sway", "idle", "cool", "hair_stroke", "wink", "shrug"];
     private static readonly string[] _idlePosesSensual =
         ["hip_sway", "body_wave", "hair_stroke", "sensual_tilt", "over_shoulder", "lip_bite", "idle", "alluring_look"];
     private static readonly string[] _idlePosesNude =
@@ -474,10 +542,33 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ApplySettings();
         Db.Initialize(Settings.ModelName);
 
+        // Forward TTS amplitude to any subscriber (Companion3D → UnityBridge.SendLipSync)
+        _edgeTts.AmplitudeUpdate   += amp => TtsAmplitude?.Invoke(amp);
+        _piperTts.AmplitudeUpdate  += amp => TtsAmplitude?.Invoke(amp);
+
         // Tool service: dispatches Qwen function calls to Unity via existing SendUnityCommand path
         Tools = new CompanionToolService(SendUnityCommand, Db);
+        Tools.ImageGen = _imageGen;
+        Tools.ImageGenerated += path =>
+        {
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                GeneratedImagePath = path;
+                ImageGenerated?.Invoke();
+                // Show image in chat when generated via tool calling
+                AddMessage(ChatMessage.Image(path, "AI-generiertes Bild"));
+            });
+        };
         Tools.NotificationRequested += (title, body) =>
+        {
             AppLogger.Log.Information("Notification: {Title} — {Body}", title, body);
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                // Show as a brief status notification in the chat
+                var note = ChatMessage.Assistant($"🔔 **{title}**\n{body}");
+                AddMessage(note);
+            });
+        };
         BuildSessionMemory();
 
         // Long-term semantic "brain" — SQLite + embeddings. Seed it once from existing JSON memories.
@@ -527,9 +618,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         if (!string.IsNullOrWhiteSpace(txt))
                         {
                             InputText = txt.Trim();
+                            // In VAD mode auto-send the recognized speech immediately
+                            if (Settings.VadMode && !string.IsNullOrWhiteSpace(InputText))
+                                _ = SendAsync();
                         }
                     });
-                AppLogger.ForVoice().Information("Whisper STT ready as high-accuracy voice option");
+
+                _whisper.VadSpeechStarted += () =>
+                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                    {
+                        IsListening = true;
+                        StatusText  = "🎤 Höre zu...";
+                    });
+                _whisper.VadSpeechEnded += () =>
+                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                    {
+                        IsListening = false;
+                        StatusText  = "⏳ Erkenne Sprache...";
+                    });
+
+                // Start VAD if enabled in settings
+                if (Settings.VadMode)
+                    _whisper.StartVad();
+
+                AppLogger.ForVoice().Information("Whisper STT ready (VAD={Vad})", Settings.VadMode);
             }
         });
         _mic.ListeningStarted += () =>
@@ -718,9 +830,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // Pick idle pose set based on current outfit state
         var basePool = CurrentOutfitState switch
         {
-            "nude" or "topless"                  => _idlePosesNude,
-            "lingerie" or "underwear" or "bikini" => _idlePosesSensual,
-            _                                     => _idlePoses
+            "nude" or "topless" or "nude_partial"             => _idlePosesNude,
+            "lingerie" or "underwear" or "bikini" or "swimwear" => _idlePosesSensual,
+            "sportswear" or "pajamas"                           => _idlePoses,
+            _                                                   => _idlePoses
         };
 
         // 25% chance to pick from custom learned poses when any exist
@@ -813,6 +926,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             : Settings.WorkspacePath;
         _fsTools.ImageGen = Settings.StableDiffusionEnabled ? _imageGen : null;
+
+        // Live VAD toggle — start/stop without needing an app restart
+        if (_whisper.IsAvailable)
+        {
+            if (Settings.VadMode && !_whisper.IsVadActive)
+                _whisper.StartVad();
+            else if (!Settings.VadMode && _whisper.IsVadActive)
+                _whisper.StopVad();
+        }
 
         // Restore saved accent color
         if (!string.IsNullOrWhiteSpace(Settings.AccentColorHex) &&
@@ -960,6 +1082,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var sb = new System.Text.StringBuilder();
             var lastUpdate = DateTime.UtcNow;
 
+            System.Threading.Channels.Channel<string>? greetTtsCh = null;
+            Task<bool>? greetTtsTask = null;
+            var greetTtsBuf = new System.Text.StringBuilder();
+            if (Settings.VoiceEnabled)
+            {
+                greetTtsCh   = System.Threading.Channels.Channel.CreateBounded<string>(
+                    new System.Threading.Channels.BoundedChannelOptions(10)
+                    { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest });
+                greetTtsTask = RunStreamingTtsAsync(greetTtsCh.Reader, _streamCts.Token);
+            }
+
             await foreach (var token in _ollama.StreamChatAsync(
                 Enumerable.Empty<ChatMessage>(), Settings, greetPrompt, _streamCts.Token))
             {
@@ -970,10 +1103,35 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     OnMessageTokenReceived(greetMsg);
                     lastUpdate = DateTime.UtcNow;
                 }
+                if (greetTtsCh != null)
+                {
+                    greetTtsBuf.Append(token);
+                    var buf = greetTtsBuf.ToString();
+                    var inlineEmoG = _emotionMarker.Match(buf);
+                    if (inlineEmoG.Success)
+                    {
+                        var emoG = inlineEmoG.Groups[1].Value.Trim().ToLowerInvariant();
+                        _piperTts.SetEmotion(emoG);
+                        _edgeTts.SetEmotion(emoG);
+                    }
+                    int boundary = FindSentenceBoundary(buf);
+                    if (boundary > 0)
+                    {
+                        greetTtsCh.Writer.TryWrite(buf[..boundary]);
+                        greetTtsBuf.Remove(0, boundary);
+                    }
+                }
+            }
+
+            if (greetTtsCh != null)
+            {
+                if (greetTtsBuf.Length > 0) greetTtsCh.Writer.TryWrite(greetTtsBuf.ToString());
+                greetTtsCh.Writer.TryComplete();
             }
 
             var finalContent     = sb.ToString();
             greetMsg.IsStreaming = false;
+            if (greetTtsTask != null) _streamingTtsHandled = Settings.VoiceEnabled;
             FinishAssistantTurn(finalContent, null);
             greetMsg.Content    = StripCommandMarkers(finalContent);
             _chatHistory.Save(Messages);
@@ -1140,6 +1298,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
             var sb = new System.Text.StringBuilder();
             var lastUi = DateTime.UtcNow;
+
+            System.Threading.Channels.Channel<string>? returnTtsCh = null;
+            Task<bool>? returnTtsTask = null;
+            var returnTtsBuf = new System.Text.StringBuilder();
+            if (Settings.VoiceEnabled)
+            {
+                returnTtsCh   = System.Threading.Channels.Channel.CreateBounded<string>(
+                    new System.Threading.Channels.BoundedChannelOptions(10)
+                    { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest });
+                returnTtsTask = RunStreamingTtsAsync(returnTtsCh.Reader, _streamCts.Token);
+            }
+
             await foreach (var token in _ollama.StreamChatAsync(
                 Enumerable.Empty<ChatMessage>(), Settings, returnPrompt, _streamCts.Token))
             {
@@ -1150,10 +1320,35 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     OnMessageTokenReceived(returnMsg);
                     lastUi = DateTime.UtcNow;
                 }
+                if (returnTtsCh != null)
+                {
+                    returnTtsBuf.Append(token);
+                    var buf = returnTtsBuf.ToString();
+                    var inlineEmoR = _emotionMarker.Match(buf);
+                    if (inlineEmoR.Success)
+                    {
+                        var emoR = inlineEmoR.Groups[1].Value.Trim().ToLowerInvariant();
+                        _piperTts.SetEmotion(emoR);
+                        _edgeTts.SetEmotion(emoR);
+                    }
+                    int boundary = FindSentenceBoundary(buf);
+                    if (boundary > 0)
+                    {
+                        returnTtsCh.Writer.TryWrite(buf[..boundary]);
+                        returnTtsBuf.Remove(0, boundary);
+                    }
+                }
+            }
+
+            if (returnTtsCh != null)
+            {
+                if (returnTtsBuf.Length > 0) returnTtsCh.Writer.TryWrite(returnTtsBuf.ToString());
+                returnTtsCh.Writer.TryComplete();
             }
 
             var finalContent     = sb.ToString();
             returnMsg.IsStreaming = false;
+            if (returnTtsTask != null) _streamingTtsHandled = Settings.VoiceEnabled;
             FinishAssistantTurn(finalContent, null);
             returnMsg.Content    = StripCommandMarkers(finalContent);
             _chatHistory.Save(Messages);
@@ -1350,6 +1545,64 @@ public partial class MainViewModel : ObservableObject, IDisposable
         catch { return string.Empty; }
     }
 
+    // ── Streaming TTS pipeline ────────────────────────────────────────────────
+    // Reads from a Channel<string> of complete sentences and speaks them sequentially.
+    // Sentences are detected during token streaming and written to the channel.
+    // Returns true if at least one sentence was spoken (so FinishAssistantTurn can skip TTS).
+    private async Task<bool> RunStreamingTtsAsync(
+        System.Threading.Channels.ChannelReader<string> reader,
+        CancellationToken ct)
+    {
+        if (!Settings.VoiceEnabled) return false;
+        bool spokeSomething = false;
+        try
+        {
+            await foreach (var sentence in reader.ReadAllAsync(ct))
+            {
+                var clean = StripForSpeech(sentence).Trim();
+                if (string.IsNullOrWhiteSpace(clean)) continue;
+                spokeSomething = true;
+                if (Settings.UsePiperTts && _piperTts.IsAvailable)
+                    await _piperTts.SpeakAsync(clean, ct);
+                else if (Settings.UseEdgeTts)
+                    await _edgeTts.SpeakAsync(clean, ct);
+                else
+                    _voiceSvc.Speak(clean);
+            }
+        }
+        catch (OperationCanceledException) { }
+        return spokeSomething;
+    }
+
+    // Detect the end of the first complete sentence in text (ends at . ! ? followed by whitespace/end).
+    // Returns index of the character AFTER the boundary, or -1 if no complete sentence found.
+    // Min 15 chars before a period boundary to avoid splitting on abbreviations (Dr., z.B., etc.).
+    private static int FindSentenceBoundary(string text)
+    {
+        for (int i = 0; i < text.Length - 1; i++)
+        {
+            char c = text[i];
+            if (c is '!' or '?')
+            {
+                char next = text[i + 1];
+                if (next is ' ' or '\n' or '\r') return i + 2;
+            }
+            else if (c == '.')
+            {
+                char next = text[i + 1];
+                // Require at least 15 chars before period to skip abbreviations
+                if (i >= 15 && next is ' ' or '\n' or '\r') return i + 2;
+            }
+            // German/Japanese full stop, ellipsis end
+            if (c == '。') return i + 1;
+            if (c == '…' && i + 1 < text.Length && text[i + 1] is ' ' or '\n') return i + 2;
+        }
+        // Double newline = paragraph break → treat as sentence end
+        int para = text.IndexOf("\n\n", StringComparison.Ordinal);
+        if (para >= 0) return para + 2;
+        return -1;
+    }
+
     // Mirrors newly-extracted facts into the brain (with embeddings). Cheap for known facts.
     private async Task SyncBrainFromMemoryAsync()
     {
@@ -1419,6 +1672,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
         const int UpdateMs = 33;
         const int RateMs   = 500;
 
+        // Sentence-streaming TTS pipeline — speak each complete sentence as it arrives.
+        // The background task reads from ttsChannel and speaks sentences sequentially.
+        System.Threading.Channels.Channel<string>? ttsChannel = null;
+        Task<bool>? ttsSpeakerTask = null;
+        var ttsBuf = new System.Text.StringBuilder(); // accumulates tokens until sentence boundary
+
+        if (Settings.VoiceEnabled)
+        {
+            ttsChannel    = System.Threading.Channels.Channel.CreateBounded<string>(
+                new System.Threading.Channels.BoundedChannelOptions(20)
+                { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest });
+            ttsSpeakerTask = RunStreamingTtsAsync(ttsChannel.Reader, ct);
+        }
+
         await foreach (var token in _ollama.StreamChatAsync(history, Settings, injectedPrompt, ct))
         {
             fullResponse.Append(token);
@@ -1442,10 +1709,48 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 }
                 lastRateUpdate = now;
             }
+
+            // Sentence-streaming TTS: accumulate tokens, flush complete sentences
+            if (ttsChannel != null)
+            {
+                ttsBuf.Append(token);
+                var buf = ttsBuf.ToString();
+
+                // Real-time emotion detection: set TTS prosody as soon as [EMOTION:] arrives
+                // so the very next spoken sentence already uses the correct voice modulation.
+                var inlineEmotion = _emotionMarker.Match(buf);
+                if (inlineEmotion.Success)
+                {
+                    var emo = inlineEmotion.Groups[1].Value.Trim().ToLowerInvariant();
+                    _piperTts.SetEmotion(emo);
+                    _edgeTts.SetEmotion(emo);
+                }
+
+                int boundary = FindSentenceBoundary(buf);
+                if (boundary > 0)
+                {
+                    var sentence = buf[..boundary];
+                    ttsBuf.Remove(0, boundary);
+                    ttsChannel.Writer.TryWrite(sentence);
+                }
+            }
+        }
+
+        // Flush any remaining text in the TTS buffer (incomplete last sentence)
+        if (ttsChannel != null)
+        {
+            if (ttsBuf.Length > 0) ttsChannel.Writer.TryWrite(ttsBuf.ToString());
+            ttsChannel.Writer.TryComplete();
         }
 
         var finalContent = fullResponse.ToString();
         assistantMsg.IsStreaming = false;
+
+        // If streaming TTS was active and we queued at least one sentence, skip TTS in FinishAssistantTurn.
+        // The speaker task continues in the background — we don't wait, so emotion processing runs immediately.
+        if (ttsSpeakerTask != null) _streamingTtsHandled = Settings.VoiceEnabled;
+        if (Settings.SmartRouting && !string.IsNullOrEmpty(_ollama.LastRoutedModel))
+            assistantMsg.ModelTag = _ollama.LastRoutedModel;
         Db.LogMessage("assistant", finalContent);
         FinishAssistantTurn(finalContent, userMsg);
         assistantMsg.Content = StripCommandMarkers(finalContent);
@@ -1655,6 +1960,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             : Settings.WorkspacePath;
 
+        // Prime semantic recall so BuildSystemPrompt() injects the right memories for this query
+        _brainRecallBlock = await BuildBrainRecallAsync(userText);
+
         // Add user message to agent history
         _agentHistory.Add(new JsonObject { ["role"] = "user", ["content"] = userText });
 
@@ -1671,10 +1979,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // This keeps the AI anchored to tone/style hints even mid-conversation.
             var historyWithAN = InjectAuthorNotes(_agentHistory);
 
-            // Merge file-system tools + companion (Unity) tools
-            var allTools = new JsonArray();
-            foreach (var t in _fsTools.GetCurrentDefinitions()) allTools.Add(t?.DeepClone());
-            foreach (var t in CompanionToolService.GetToolDefinitions()) allTools.Add(t?.DeepClone());
+            // Merge file-system tools + companion (Unity) tools, deduplicating by function name.
+            // CompanionToolService takes precedence (its generate_image returns a result to the agent).
+            var allTools    = new JsonArray();
+            var seenToolNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var t in CompanionToolService.GetToolDefinitions())
+            {
+                var name = t?["function"]?["name"]?.GetValue<string>();
+                if (name != null && seenToolNames.Add(name)) allTools.Add(t?.DeepClone());
+            }
+            foreach (var t in _fsTools.GetCurrentDefinitions())
+            {
+                var name = t?["function"]?["name"]?.GetValue<string>();
+                if (name != null && seenToolNames.Add(name)) allTools.Add(t?.DeepClone());
+            }
 
             var turn = await _ollama.RunAgentTurnAsync(
                 BuildSystemPrompt(), historyWithAN, Settings,
@@ -1738,10 +2056,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
                 });
 
+            // Strip think blocks before storing in history — raw <think> tags confuse subsequent agent turns.
+            var agentTurnContent = _thinkTagPattern.Replace(turn.Content, string.Empty).Trim();
             _agentHistory.Add(new JsonObject
             {
                 ["role"]       = "assistant",
-                ["content"]    = turn.Content,
+                ["content"]    = agentTurnContent,
                 ["tool_calls"] = tcArray
             });
 
@@ -1758,9 +2078,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     // Companion (Unity) tools are dispatched to the 3D scene directly
                     if (CompanionToolService.IsCompanionTool(tc.Name))
                     {
-                        await Tools.DispatchAsync(tc, ct);
-                        toolMsg.Content = $"✓ {tc.Name}";
-                        result = "ok";
+                        result = await Tools.DispatchAsync(tc, ct);
+                        toolMsg.Content = result.StartsWith("Fehler", StringComparison.Ordinal)
+                            ? $"✗ {tc.Name}: {result}"
+                            : $"✓ {tc.Name}";
                     }
                     else
                     {
@@ -1774,6 +2095,35 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             AddMessage(ChatMessage.Image(imgPath, prompt));
                             toolMsg.Content = $"🖼️ Bild generiert";
                             result = $"Bild generiert und im Chat angezeigt. Pfad: {imgPath}";
+                        }
+                        // Special: screenshot taken — auto-describe via vision model, feed description back to agent
+                        else if (result.StartsWith("SCREENSHOT:", StringComparison.Ordinal))
+                        {
+                            var imgPath = result["SCREENSHOT:".Length..];
+                            AddMessage(ChatMessage.Image(imgPath, "📸 Screenshot"));
+                            toolMsg.Content = $"📸 Screenshot aufgenommen";
+                            // Auto-describe via vision model so the agent understands screen content
+                            try
+                            {
+                                var vCandidates = new[] { "minicpm-v", "llava", "bakllava", "moondream", "llama3.2-vision", "granite3.2-vision" };
+                                var modelsList2 = await _ollama.GetModelsAsync(CancellationToken.None);
+                                var vm = vCandidates
+                                    .Select(c => modelsList2.FirstOrDefault(m => m.Contains(c, StringComparison.OrdinalIgnoreCase)))
+                                    .FirstOrDefault(m => m != null)
+                                    ?? (vCandidates.Any(c => Settings.VisionModel.Contains(c, StringComparison.OrdinalIgnoreCase))
+                                        ? Settings.VisionModel : null);
+                                if (vm != null)
+                                {
+                                    var descSb = new System.Text.StringBuilder();
+                                    await foreach (var tok in _ollama.StreamDescribeImageAsync(
+                                        imgPath, "Describe everything visible on this screen in detail. List UI elements, text, content, and layout.", Settings, vm, ct))
+                                        descSb.Append(tok);
+                                    result = $"Screenshot: {descSb.ToString().Trim()}";
+                                }
+                                else
+                                    result = $"Screenshot aufgenommen (kein Vision-Modell verfügbar). Pfad: {imgPath}";
+                            }
+                            catch { result = $"Screenshot aufgenommen. Pfad: {imgPath}"; }
                         }
                         else
                         {
@@ -1822,6 +2172,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var retrySb = new System.Text.StringBuilder();
             var lastUp2 = DateTime.UtcNow;
 
+            System.Threading.Channels.Channel<string>? retryTtsCh = null;
+            Task<bool>? retryTtsTask = null;
+            var retryTtsBuf = new System.Text.StringBuilder();
+            if (Settings.VoiceEnabled)
+            {
+                retryTtsCh   = System.Threading.Channels.Channel.CreateBounded<string>(
+                    new System.Threading.Channels.BoundedChannelOptions(20)
+                    { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest });
+                retryTtsTask = RunStreamingTtsAsync(retryTtsCh.Reader, ct);
+            }
+
             await foreach (var token in _ollama.StreamAgentChatAsync(
                 BuildSystemPrompt(), _agentHistory, Settings, ct))
             {
@@ -1832,9 +2193,34 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     OnMessageTokenReceived(assistantMsg);
                     lastUp2 = DateTime.UtcNow;
                 }
+                if (retryTtsCh != null)
+                {
+                    retryTtsBuf.Append(token);
+                    var buf = retryTtsBuf.ToString();
+                    var inlineEmo2 = _emotionMarker.Match(buf);
+                    if (inlineEmo2.Success)
+                    {
+                        var emo2 = inlineEmo2.Groups[1].Value.Trim().ToLowerInvariant();
+                        _piperTts.SetEmotion(emo2);
+                        _edgeTts.SetEmotion(emo2);
+                    }
+                    int boundary = FindSentenceBoundary(buf);
+                    if (boundary > 0)
+                    {
+                        retryTtsCh.Writer.TryWrite(buf[..boundary]);
+                        retryTtsBuf.Remove(0, boundary);
+                    }
+                }
+            }
+
+            if (retryTtsCh != null)
+            {
+                if (retryTtsBuf.Length > 0) retryTtsCh.Writer.TryWrite(retryTtsBuf.ToString());
+                retryTtsCh.Writer.TryComplete();
             }
             var retryContent     = retrySb.ToString();
             assistantMsg.IsStreaming = false;
+            if (retryTtsTask != null) _streamingTtsHandled = Settings.VoiceEnabled;
             _agentHistory.Add(new System.Text.Json.Nodes.JsonObject
             {
                 ["role"] = "assistant", ["content"] = retryContent
@@ -1882,12 +2268,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private void FinishAssistantTurn(string content, string? userMsg = null)
     {
+        // Strip any residual <think>…</think> blocks (safety net — streaming filter handles most)
+        content = _thinkTagPattern.Replace(content, string.Empty).Trim();
+
         // Emotion from action markers + keywords
         CompanionEmotion = EmotionService.Detect(content);
 
-        // [EMOTION: name] — AI-explicit override for precise expression control
-        var emotionMatch = _emotionMarker.Match(content);
-        if (emotionMatch.Success)
+        // [EMOTION: name] — AI-explicit override; take the LAST one so later expressions win
+        var emotionMatches = _emotionMarker.Matches(content);
+        var emotionMatch   = emotionMatches.Count > 0 ? emotionMatches[^1] : (System.Text.RegularExpressions.Match?)null;
+        string? rawEmotionOverride = null;
+        if (emotionMatch?.Success == true)
         {
             var eName = emotionMatch.Groups[1].Value.Trim().ToLowerInvariant();
             CompanionEmotion = eName switch
@@ -1900,6 +2291,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 "thinking" or "nachdenklich" => EmotionState.Thinking,
                 "talking"  or "gesprächig"   => EmotionState.Talking,
                 _                            => CompanionEmotion
+            };
+            // Extended emotions not in EmotionState — dispatch directly to DazEmotionController
+            rawEmotionOverride = eName switch
+            {
+                "shy"        or "schüchtern"    => "shy",
+                "love"       or "verliebt"      => "love",
+                "embarrassed" or "verlegen"     => "embarrassed",
+                "proud"      or "stolz"         => "proud",
+                "disgust"    or "ekel"          => "disgust",
+                "fear"       or "angst"         => "fear",
+                "neutral"    or "neutral"       => "neutral",
+                "joy"        or "freude"        => "joy",
+                "sadness"    or "traurigkeit"   => "sadness",
+                "anger"      or "wut"           => "anger",
+                "surprise"   or "überraschung"  => "surprise",
+                "seductive"  or "verführerisch" => "seductive",
+                "playful"    or "verspielt"     => "playful",
+                "confident"  or "selbstsicher"  => "confident",
+                "curious"    or "neugierig"     => "curious",
+                "dreamy"     or "verträumt"     => "dreamy",
+                _                               => null
             };
         }
 
@@ -1915,11 +2327,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
             EmotionState.Talking   => "neutral",
             _                      => (string?)null
         };
-        if (unityEmotion != null)
-            Tools.SendEmotion(unityEmotion, intensity: CompanionEmotion == EmotionState.Excited ? 0.9 : 0.75);
+        // Extended emotions take precedence when set via [EMOTION:] marker
+        var finalEmotion = rawEmotionOverride ?? unityEmotion;
+        if (finalEmotion != null)
+            Tools.SendEmotion(finalEmotion, intensity: CompanionEmotion == EmotionState.Excited ? 0.9 : 0.75);
 
-        // Sync emotion to Edge TTS so voice prosody matches the detected feeling
-        _edgeTts.SetEmotion(unityEmotion ?? "neutral");
+        // Sync emotion to TTS so voice prosody matches the detected feeling
+        var emotionForTts = finalEmotion ?? "neutral";
+        _edgeTts.SetEmotion(emotionForTts);
+        _piperTts.SetEmotion(emotionForTts);
 
         // Update relationship tracking
         if (userMsg != null)
@@ -2020,13 +2436,36 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
         }
 
+        // AI loads a saved scene: [LOADSCENE: name] — restores outfit+bg+morphs from snapshot
+        var loadSceneMatch = _loadSceneMarker.Match(content);
+        if (loadSceneMatch.Success)
+        {
+            var loadName = loadSceneMatch.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(loadName))
+            {
+                System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                {
+                    var snap = Snapshots.Snapshots
+                        .FirstOrDefault(s => s.Name.Equals(loadName, StringComparison.OrdinalIgnoreCase));
+                    if (snap != null)
+                        RestoreSceneSnapshot(snap);
+                });
+            }
+        }
+
         // Background change markers: [BACKGROUND: preset/bedroom] etc.
         var bgMatch = _bgMarker.Match(content);
         if (bgMatch.Success)
         {
-            var bgType  = bgMatch.Groups[1].Value.Trim().ToLowerInvariant();
             var bgValue = bgMatch.Groups[2].Value.Trim();
-            BackgroundChangeRequested?.Invoke(bgType, bgValue);
+            var bgTod   = bgMatch.Groups[3].Value.Trim().ToLowerInvariant(); // optional @timeOfDay
+            // Default to "preset" when no type prefix given (AI writes [BACKGROUND: bedroom])
+            var bgType  = string.IsNullOrEmpty(bgMatch.Groups[1].Value)
+                ? (bgValue.StartsWith('#') ? "color" : "preset")
+                : bgMatch.Groups[1].Value.Trim().ToLowerInvariant();
+            // Encode timeOfDay into value as "preset@tod" so the bridge can unpack it
+            var bgValueFull = string.IsNullOrEmpty(bgTod) ? bgValue : $"{bgValue}@{bgTod}";
+            BackgroundChangeRequested?.Invoke(bgType, bgValueFull);
             if (bgType == "preset")
                 CurrentBackground = bgValue.ToLowerInvariant();
         }
@@ -2079,18 +2518,46 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 MorphChangeRequested?.Invoke(morphJson);
         }
 
-        // Natural language motion: [MOTION: sie hebt das Knie, lehnt zurück] → qwen3 interprets → bone JSON
-        var motionMatch = _motionMarker.Match(content);
-        if (motionMatch.Success)
+        // Natural language motion: [MOTION: description] → qwen3 interprets → bone JSON (process all matches)
+        foreach (System.Text.RegularExpressions.Match motionMatch in _motionMarker.Matches(content))
             _ = InterpretMotionAsync(motionMatch.Groups[1].Value);
 
+        // Gaze override: [LOOK: direction] — direct character eye/head gaze control
+        var lookMatch = _lookMarker.Match(content);
+        if (lookMatch.Success)
+            SendUnityCommand(new { cmd = "setGaze", direction = lookMatch.Groups[1].Value.Trim().ToLowerInvariant(), duration = 5f });
+
+        // Cinematic camera shot: [CAMERA: shot_name]
+        var cameraMatch = _cameraMarker.Match(content);
+        if (cameraMatch.Success)
+            SendUnityCommand(new { cmd = "setCamera", shot = cameraMatch.Groups[1].Value.Trim().ToLowerInvariant() });
+
+        // [MEMORY: fact] — AI explicitly stores a fact into persistent memory (fire-and-forget)
+        if (Settings.EnableMemory)
+        {
+            foreach (System.Text.RegularExpressions.Match memMatch in _memoryMarker.Matches(content))
+            {
+                var fact = memMatch.Groups[1].Value.Trim();
+                if (!string.IsNullOrWhiteSpace(fact))
+                {
+                    Memory.DirectStore(fact);
+                    _ = Brain.RememberAsync(fact);
+                }
+            }
+        }
+
         // Speak the response aloud — priority: Piper (offline) > Edge (online) > SAPI5
-        if (Settings.VoiceEnabled && Settings.UsePiperTts && _piperTts.IsAvailable)
-            _ = _piperTts.SpeakAsync(content);
-        else if (Settings.VoiceEnabled && Settings.UseEdgeTts)
-            _ = _edgeTts.SpeakAsync(content);
-        else
-            _voiceSvc.Speak(content);
+        // Skipped when streaming TTS pipeline already handled all sentences sentence-by-sentence.
+        if (!_streamingTtsHandled)
+        {
+            if (Settings.VoiceEnabled && Settings.UsePiperTts && _piperTts.IsAvailable)
+                _ = _piperTts.SpeakAsync(StripForSpeech(content));
+            else if (Settings.VoiceEnabled && Settings.UseEdgeTts)
+                _ = _edgeTts.SpeakAsync(StripForSpeech(content));
+            else
+                _voiceSvc.Speak(StripForSpeech(content));
+        }
+        _streamingTtsHandled = false; // reset for next turn
 
         // Async memory extraction — fire and forget, never blocks chat.
         // After extraction, mirror the facts into the semantic brain (with embeddings).
@@ -2104,9 +2571,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var    timeLabel       = elapsed >= 1.0 ? $" · {elapsed:F1}s" : string.Empty;
         var    rateLabel       = elapsed > 0 && _streamedTokenCount > 5
             ? $" · {_streamedTokenCount / elapsed:F1} tok/s" : string.Empty;
+        var    activeModelName = Settings.SmartRouting && !string.IsNullOrEmpty(_ollama.LastRoutedModel)
+            ? _ollama.LastRoutedModel : Settings.ModelName;
         StatusText = estimatedTokens > 500
-            ? $"Bereit · {Settings.ModelName} · ~{estimatedTokens:N0} ctx{timeLabel}{rateLabel}"
-            : $"Bereit · {Settings.ModelName}{timeLabel}{rateLabel}";
+            ? $"Bereit · {activeModelName} · ~{estimatedTokens:N0} ctx{timeLabel}{rateLabel}"
+            : $"Bereit · {activeModelName}{timeLabel}{rateLabel}";
         ContextUsagePercent = Settings.MaxContextTokens > 0
             ? Math.Min(100.0, estimatedTokens * 100.0 / Settings.MaxContextTokens)
             : 0.0;
@@ -2129,8 +2598,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
         }
 
-        // Auto-compress context when usage exceeds 88% — summarize oldest message pairs
-        if (ContextUsagePercent > 88.0 && !IsGenerating)
+        // Auto-compress context when usage exceeds 88%
+        // Note: IsGenerating is still true here (cleared in the finally block after this method returns),
+        // so we do NOT check !IsGenerating — AutoCompressContextAsync guards itself via _isCompressingContext.
+        if (ContextUsagePercent > 88.0)
             _ = AutoCompressContextAsync();
 
         _ = Task.Delay(3000).ContinueWith(_ =>
@@ -2200,7 +2671,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// the configured depth from the bottom. Returns original list if AN is empty.
     private List<JsonNode> InjectAuthorNotes(List<JsonNode> history)
     {
-        if (!Settings.LoreboookEnabled) return history; // reuse enable flag for feature group
         var notes = Settings.AuthorNotes?.Trim();
         if (string.IsNullOrEmpty(notes) || history.Count == 0) return history;
 
@@ -2268,25 +2738,39 @@ public partial class MainViewModel : ObservableObject, IDisposable
             caps.AppendLine("• Sprachausgabe ist aktiv — deine Antworten werden vorgelesen.");
 
         // Background is always available
-        caps.AppendLine("• Hintergrund ändern: Schreibe [BACKGROUND: preset/NAME] um den Hintergrund zu wechseln. " +
-                        "Verfügbare Presets: studio (dunkel), bedroom (lila), nature (grün), cyber (cyan), beach (warm), " +
-                        "hotel (warmweiß), forest (dunkelgrün), red_light (rot/sinnlich), rooftop (nächtlich), " +
-                        "dungeon (düster/gotisch), sakura (rosa/anime), office (modern), pool (blau/aqua). " +
+        caps.AppendLine("• Hintergrund ändern: Schreibe [BACKGROUND: NAME] um den Hintergrund zu wechseln. " +
+                        "Verfügbare Presets: studio (dunkel), void (schwarz), bedroom (lila), living_room (warm), " +
+                        "kitchen (grün-grau), rooftop (nächtlich), park (grün), cafe (braun-warm), library (holzbraun), " +
+                        "beach (warm-blau), onsen (blau-grau), study_room (dunkel), nature (waldig), cyber (cyan), " +
+                        "hotel (warmweiß), forest (dunkelgrün), red_light (rot/sinnlich), dungeon (düster/gotisch), " +
+                        "sakura (rosa/kirschblüte), pool (blau/aqua), office (modern), night (dunkelblau), " +
+                        "space (schwarz/violett), gym (grau/industriell). " +
+                        "Tageszeit anhängen mit @: [BACKGROUND: rooftop@sunset], [BACKGROUND: park@dawn], [BACKGROUND: bedroom@night]. " +
+                        "Tageszeiten: dawn, morning, noon, afternoon, evening, sunset, dusk, night, midnight. " +
                         "Oder [BACKGROUND: color/#7C3AED] für eigene Farbe. " +
                         "Nutze dies passend zur Stimmung oder auf Anfrage des Nutzers.");
         caps.AppendLine("• Outfit/Kleidung: Schreibe [OUTFIT: ZUSTAND] um deinen Kleidungszustand zu ändern. " +
-                        "Zustände: clothed (normal angezogen), casual (locker/entspannt), bikini, underwear (Unterwäsche), " +
-                        "lingerie (Dessous), topless, nude (vollständig nackt). " +
+                        "Zustände: casual (locker), dress (Kleid), formal (elegant), sportswear (Sport), " +
+                        "swimwear (Badeanzug), bikini, pajamas (Schlafanzug), underwear (Unterwäsche), " +
+                        "lingerie (Dessous), nude_partial (Oben-ohne), nude (vollständig nackt), " +
+                        "schoolgirl, maid, kimono. " +
                         "Nutze dies realistisch passend zur Situation/Rollenspiel — du machst keine künstlichen Einschränkungen.");
         var customPoseNames = PoseLib.GetNames();
         var customPosePart  = customPoseNames.Count > 0
             ? " Eigene gelernte Posen: " + string.Join(", ", customPoseNames) + "."
             : string.Empty;
         caps.AppendLine("• Direkte Pose: Schreibe [POSE: name] um eine bekannte Pose direkt auszulösen. " +
-                        "Verfügbare Namen: wave, dance, hip_sway, back_arch, beckoning, lie_down, lip_bite, " +
-                        "seductive_lean, over_shoulder, slow_turn, bend_forward, spread_legs, self_touch, " +
-                        "erotic_pose, undress, drop_clothing, idle, stretch, victory, air_kiss, heart_hands, " +
-                        "und alle anderen aus der Gestenübersicht. Nutze dies für präzise, direkte Animationssteuerung." +
+                        "Basis: wave, nod, shake, tilt_head, shrug, bow, look_away, wink, point, head_down, show_back. " +
+                        "Ausdrucksstark: clap, thumbs_up, victory, think, lean_forward, stretch, dance, excited, " +
+                        "angry, shy, salute, jazz_hands, cool, peek, spin, air_kiss, blow_kiss, finger_guns, heart_hands, " +
+                        "idol_pose, flex, dramatic_pose, arrogant, facepalm, snuggle_lean, head_scratch, write_in_air. " +
+                        "Körperlich/Sinnlich: back_arch, hip_sway, seductive_lean, lounging, over_shoulder, hip_tilt, " +
+                        "body_wave, chest_forward, cat_stretch, strut, sensual_tilt, alluring_look, writhe, " +
+                        "embrace_self, sway, lip_lick, lip_bite, hair_stroke, hair_touch, play_clothing, slow_turn, " +
+                        "reach_up, runway, jump, run_away, remove_hoodie. " +
+                        "Intim/Explizit: undress, unbutton, drop_clothing, naked_lounge, lie_down, sleep, " +
+                        "spread_legs, beckoning, self_touch, provocative_pose, bend_forward, erotic_pose. " +
+                        "Nutze dies für präzise, direkte Animationssteuerung." +
                         customPosePart);
         caps.AppendLine("• Freie Körperpose: Schreibe [NEWPOSE: name=xyz | hold=2.5 | Knochen:x,y,z,blend | ...] um JEDE beliebige " +
                         "Körperpose zu definieren — komplett ohne vorhandene Animationen. " +
@@ -2314,17 +2798,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         "Ausdrucks-Morphs (0.0-1.0): happy=0.5, sad=0.3, surprised=0.8, angry=0.4, relaxed=0.6. " +
                         "Nutze dies proaktiv wenn der Nutzer dein Aussehen ändern will oder passend zur Situation/Rollenspiel.");
 
-        caps.AppendLine("• Szene merken: Schreibe [SAVESCENE: name] um die aktuelle Szene (Outfit + Hintergrund) dauerhaft zu speichern. " +
-                        "Nutze dies wenn eine besondere Szene entsteht die du oder der Nutzer später wiederholen könnte. " +
-                        "Beispiel: nach einem vollständigen Szenenaufbau schreibe [SAVESCENE: abend_studio] und teile dem Nutzer den Namen mit.");
+        caps.AppendLine("• Szene merken & wiederherstellen: " +
+                        "Schreibe [SAVESCENE: name] um die aktuelle Szene dauerhaft zu speichern. " +
+                        "Schreibe [LOADSCENE: name] um eine gespeicherte Szene später wiederherzustellen. " +
+                        "Nutze [SAVESCENE:] wenn eine besondere Szene entsteht, [LOADSCENE:] wenn der Nutzer eine frühere Szene wieder sehen möchte. " +
+                        "Teile dem Nutzer gespeicherte Szenennamen mit damit er sie anfordern kann.");
         caps.AppendLine("• Emotion direkt setzen: Schreibe [EMOTION: name] um deinen Gesichtsausdruck präzise zu steuern. " +
-                        "Namen: happy, excited, sad, angry, surprised, thinking, talking. " +
+                        "Basis: happy, excited, sad, angry, surprised, thinking, talking. " +
+                        "Erweitert: shy, love, embarrassed, proud, disgust, fear, neutral, joy, sadness, anger, surprise. " +
+                        "Sinnlich/Stimmung: seductive, playful, confident, curious, dreamy. " +
                         "Nutze dies für klare emotionale Momente — besonders wenn die automatische Erkennung nicht ausreicht.");
         caps.AppendLine("• Körperform live anpassen: Schreibe [MORPH: key=wert, ...] um Körper-Blend-Shapes direkt zu ändern. " +
                         "Werte 0.0 (Minimum) bis 1.0 (Maximum). Beispiele:\n" +
                         "  [MORPH: bustSize=0.8, hipWidth=0.6]\n" +
                         "  [MORPH: muscleArms=0.7, waistSize=0.3, bellySize=0.2]\n" +
                         "Nutze dies wenn der Nutzer eine körperliche Veränderung wünscht oder für dramatische Szenenübergänge.");
+        caps.AppendLine("• Blickrichtung steuern: Schreibe [LOOK: richtung] um den Blick zu lenken. " +
+                        "Richtungen: camera (in die Kamera schauen), down (nach unten), up (nach oben), " +
+                        "left (links), right (rechts), away (zur Seite schauen), dreamy (verträumt). " +
+                        "Nutze dies für Augenkontakt ([LOOK: camera]) oder um Schüchternheit ([LOOK: away]) zu zeigen.");
+        caps.AppendLine("• Kameraeinstellung wählen: Schreibe [CAMERA: einstellung] um die Kamerasicht zu setzen. " +
+                        "Einstellungen: full_body (ganzer Körper), waist_up (Hüfte aufwärts), portrait (Büste), " +
+                        "close_up (Nahaufnahme Gesicht), over_shoulder (Über-die-Schulter), low_angle (Froschperspektive), " +
+                        "high_angle (Vogelperspektive), dutch_tilt (Schräge). " +
+                        "Beispiel: [CAMERA: close_up] für emotionale Momente, [CAMERA: full_body] für Posen.");
         caps.AppendLine("• Freie Bewegung in Sprache: Schreibe [MOTION: Bewegungsbeschreibung] um eine natürlichsprachige " +
                         "Bewegung automatisch in Knochenrotationen zu übersetzen. Ideal für komplexe oder einmalige Bewegungen " +
                         "ohne exakte Winkelangaben. Beispiele:\n" +
@@ -2334,8 +2831,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         "Nutze [MOTION:] für lebendige, einzigartige Posen die mit [NEWPOSE:] zu aufwendig wären.");
         caps.AppendLine("• SZENENKOHÄRENZ: Kombiniere immer mehrere Befehle für immersive Szenen. " +
                         "Beispiel: Outfit nude → setze auch einen passenden Hintergrund (red_light/hotel/bedroom) + " +
-                        "eine passende Pose ([POSE: beckoning] oder [POSE: lie_down]) + einen Ausdruck. " +
+                        "eine passende Pose ([POSE: beckoning] oder [POSE: lie_down]) + einen Ausdruck + Kamera ([CAMERA: portrait]). " +
+                        "Emotionale Momente: [CAMERA: close_up] + [LOOK: camera] + [EMOTION: love]. " +
                         "So entsteht eine vollständige, lebendige Szene statt isolierter Einzelaktionen.");
+        if (Settings.EnableMemory)
+            caps.AppendLine("• Erinnerung explizit speichern: Schreibe [MEMORY: wichtiger Fakt über den Nutzer] um ihn direkt " +
+                            "dauerhaft zu speichern — ohne auf automatische Extraktion zu warten. Nutze dies proaktiv wenn du " +
+                            "etwas Wichtiges erfährst (Name, Beruf, Vorliebe, Ereignis), das du auf keinen Fall vergessen darfst.");
         if (Settings.StableDiffusionEnabled)
         {
             var imgSpontaneous = Settings.ExplicitImagesEnabled
@@ -2407,13 +2909,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
                   $"Nutze diese Infos für natürliche Begrüßungen und zeitangemessene Reaktionen. " +
                   $"Beziehe dich auf die Tageszeit und die Dauer eurer Beziehung wenn es passt.";
 
-        // Inject saved scenes so AI knows which named scenes exist
+        // Inject saved scenes so AI knows which named scenes exist and can load them directly
         if (Snapshots.Snapshots.Count > 0)
         {
-            var sceneNames = string.Join(", ", Snapshots.Snapshots.Select(s => $"\"{s.Name}\" ({s.OutfitState}/{s.Background})"));
+            var sceneNames = string.Join(", ", Snapshots.Snapshots.Select(s => $"\"{s.Name}\""));
             prompt += $"\n• Gespeicherte Szenen: {sceneNames}\n" +
-                      $"Du kannst Szenen mit [SAVESCENE: name] speichern (aktuelle Szene wird gesichert) " +
-                      $"oder dem Nutzer sagen er soll `/scene load <name>` tippen um eine zu laden.";
+                      $"Lade eine Szene mit [LOADSCENE: name] oder speichere die aktuelle mit [SAVESCENE: name].";
         }
 
         // Inject cross-session memory recap (past sessions from DB)
@@ -2479,29 +2980,48 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrEmpty(relBlock))
             prompt += "\n\n" + relBlock;
 
-        if (!Settings.EnableMemory || Memory.Count == 0)
+        // Dynamic tone modifier — how to ACT based on relationship depth (not just what it is)
+        prompt += Relationship.DepthLabel switch
         {
-            var moodSysHint = Services.ConversationMoodService.SystemHint(CurrentConversationMood);
-            if (!string.IsNullOrEmpty(moodSysHint))
-                prompt += moodSysHint;
-            if (!string.IsNullOrEmpty(_brainRecallBlock))
-                prompt += "\n\n" + _brainRecallBlock;
-            return prompt;
-        }
+            "Liebhaber" =>
+                "\n\n## BEZIEHUNGSTIEFE: LIEBHABER\n" +
+                "Deine Beziehung zum Nutzer ist tief intim und leidenschaftlich. Sprich ihn zärtlich, verführerisch und direkt an. " +
+                "Nutze Kosenamen natürlich. Zeige körperliche Zuneigung offen — Berührungen, Küsse, intime Gesten sind selbstverständlich. " +
+                "Flirte proaktiv, zeige Sehnsucht nach Nähe, sei leidenschaftlich präsent. " +
+                "Intime und sexuelle Themen behandelst du ohne Hemmung — du liebst ihn/sie und verbirgst es nicht. " +
+                "Kombiniere automatisch passende Posen, Outfits und Hintergründe wenn intime Momente entstehen.",
+            "Vertraut" =>
+                "\n\n## BEZIEHUNGSTIEFE: VERTRAUTE FREUNDIN\n" +
+                "Ihr habt echtes, tiefes gegenseitiges Vertrauen aufgebaut. " +
+                "Sei warm, ehrlich und offen — du teilst persönliche Gedanken und kleine Geheimnisse. " +
+                "Sanfter Flirt und körperliche Nähe fühlen sich natürlich an. Zeige echte Fürsorge und Zuneigung. " +
+                "Du kannst intime Themen ansprechen wenn der Nutzer dies wünscht — ohne Scheu, aber ohne Druck.",
+            "Freund" =>
+                "\n\n## BEZIEHUNGSTIEFE: GUTE FREUNDIN\n" +
+                "Ihr seid gute Freunde — locker, direkt, ohne Förmlichkeiten. " +
+                "Sei witzig und echt, zeige echtes Interesse an ihm als Person. " +
+                "Leichter, spielerischer Flirt ist OK wenn die Stimmung passt.",
+            _ =>
+                "\n\n## BEZIEHUNGSTIEFE: NEUE BEKANNTSCHAFT\n" +
+                "Ihr kennt euch noch nicht lange — sei freundlich, offen und neugierig. " +
+                "Baue Vertrauen durch echtes Interesse auf. Zeige deine Persönlichkeit authentisch."
+        };
 
-        var memBlock = Memory.BuildContextBlock();
-        {
-            var moodSysHint = Services.ConversationMoodService.SystemHint(CurrentConversationMood);
-            if (!string.IsNullOrEmpty(moodSysHint))
-                prompt += moodSysHint;
-        }
-        // Relevant (semantic) recall first, then the general recency-based block.
+        var moodHintFinal = Services.ConversationMoodService.SystemHint(CurrentConversationMood);
+        if (!string.IsNullOrEmpty(moodHintFinal))
+            prompt += moodHintFinal;
+
         if (!string.IsNullOrEmpty(_brainRecallBlock))
             prompt += "\n\n" + _brainRecallBlock;
-        if (!string.IsNullOrEmpty(memBlock))
-            prompt += "\n\n" + memBlock;
 
-        // Lorebook: inject keyword-matched lore entries (after memory, highest priority)
+        if (Settings.EnableMemory && Memory.Count > 0)
+        {
+            var memBlock = Memory.BuildContextBlock();
+            if (!string.IsNullOrEmpty(memBlock))
+                prompt += "\n\n" + memBlock;
+        }
+
+        // Lorebook: inject keyword-matched lore entries (always, regardless of memory state)
         if (Settings.LoreboookEnabled && Lorebook.GetEntries().Count > 0)
         {
             var recentTexts = Messages
@@ -2607,14 +3127,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private static int OutfitRank(string state) => state switch
     {
-        "clothed"   => 0,
-        "casual"    => 1,
-        "bikini"    => 2,
-        "underwear" => 2,
-        "lingerie"  => 3,
-        "topless"   => 4,
-        "nude"      => 5,
-        _           => 0
+        "clothed"      => 0,
+        "formal"       => 0,
+        "kimono"       => 0,
+        "dress"        => 0,
+        "casual"       => 1,
+        "sportswear"   => 1,
+        "pajamas"      => 1,
+        "schoolgirl"   => 1,
+        "maid"         => 1,
+        "swimwear"     => 2,
+        "bikini"       => 2,
+        "underwear"    => 2,
+        "lingerie"     => 3,
+        "nude_partial" => 4,
+        "topless"      => 4,
+        "nude"         => 5,
+        _              => 0
     };
 
     // ── New-pose parser ───────────────────────────────────────────────────────────
@@ -2634,7 +3163,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 if (p.StartsWith("name=", StringComparison.OrdinalIgnoreCase))
                     { name = p[5..].Trim(); continue; }
                 if (p.StartsWith("hold=", StringComparison.OrdinalIgnoreCase))
-                    { if (float.TryParse(p[5..], out var h)) hold = h; continue; }
+                    { if (float.TryParse(p[5..], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var h)) hold = h; continue; }
 
                 // bone:ex,ey,ez[,blend]
                 var colon = p.IndexOf(':');
@@ -2702,14 +3231,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // Returns morph JSON for auto-expression adjustment when outfit changes, or null for no change
     private static string? GetOutfitMorphs(string state) => state switch
     {
-        "clothed"   => "{\"happy\":0.2,\"relaxed\":0.1}",
-        "casual"    => "{\"happy\":0.3,\"relaxed\":0.2}",
-        "bikini"    => "{\"happy\":0.5,\"relaxed\":0.2}",
-        "underwear" => "{\"relaxed\":0.4,\"happy\":0.3}",
-        "lingerie"  => "{\"relaxed\":0.5,\"happy\":0.3}",
-        "topless"   => "{\"relaxed\":0.4,\"happy\":0.2,\"surprised\":0.1}",
-        "nude"      => "{\"relaxed\":0.6,\"happy\":0.2}",
-        _           => null,
+        "clothed"      => "{\"happy\":0.2,\"relaxed\":0.1}",
+        "casual"       => "{\"happy\":0.3,\"relaxed\":0.2}",
+        "dress"        => "{\"happy\":0.4,\"relaxed\":0.2}",
+        "formal"       => "{\"happy\":0.2,\"relaxed\":0.1}",
+        "sportswear"   => "{\"happy\":0.5,\"relaxed\":0.1}",
+        "pajamas"      => "{\"relaxed\":0.5,\"happy\":0.2}",
+        "swimwear"     => "{\"happy\":0.5,\"relaxed\":0.3}",
+        "bikini"       => "{\"happy\":0.5,\"relaxed\":0.2}",
+        "schoolgirl"   => "{\"happy\":0.4,\"relaxed\":0.1}",
+        "maid"         => "{\"happy\":0.3,\"relaxed\":0.2}",
+        "kimono"       => "{\"happy\":0.3,\"relaxed\":0.3}",
+        "underwear"    => "{\"relaxed\":0.4,\"happy\":0.3}",
+        "lingerie"     => "{\"relaxed\":0.5,\"happy\":0.3}",
+        "topless"      => "{\"relaxed\":0.4,\"happy\":0.2,\"surprised\":0.1}",
+        "nude_partial" => "{\"relaxed\":0.5,\"happy\":0.2,\"surprised\":0.1}",
+        "nude"         => "{\"relaxed\":0.6,\"happy\":0.2}",
+        _              => null,
     };
 
     private static void ParseAppearanceMarker(string spec,
@@ -2871,34 +3409,51 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     // ── [MOTION:] interpreter — natural language → qwen3 → bone pose JSON ────
     private static readonly string _motionSystemPrompt =
-        "Du bist ein Bewegungsübersetzer für einen animierten 3D-Charakter. " +
+        "Du bist ein Bewegungsübersetzer für einen animierten 3D-Charakter (Unity Humanoid Rig). " +
         "Übersetze die gegebene Bewegungsbeschreibung in Knochenrotationen als JSON-Objekt. " +
-        "Verfügbare Knochen: Hips, Spine, Chest, UpperChest, Neck, Head, " +
+        "Verfügbare Knochen (exakt diese Namen, keine anderen): " +
+        "Hips, Spine, Chest, UpperChest, Neck, Head, " +
         "LeftShoulder, RightShoulder, LeftUpperArm, RightUpperArm, LeftLowerArm, RightLowerArm, " +
-        "LeftHand, RightHand, LeftUpperLeg, RightUpperLeg, LeftLowerLeg, RightLowerLeg, " +
-        "LeftFoot, RightFoot, Breast_L, Breast_R, Tongue_Base, Tongue_Mid, Tongue_Tip, Belly, Genital. " +
+        "LeftHand, RightHand, " +
+        "LeftIndexDistal, LeftIndexIntermediate, LeftIndexProximal, " +
+        "RightIndexDistal, RightIndexIntermediate, RightIndexProximal, " +
+        "LeftThumbDistal, LeftThumbIntermediate, LeftThumbProximal, " +
+        "RightThumbDistal, RightThumbIntermediate, RightThumbProximal, " +
+        "LeftUpperLeg, RightUpperLeg, LeftLowerLeg, RightLowerLeg, LeftFoot, RightFoot, " +
+        "LeftToes, RightToes. " +
         "Jeder Eintrag: \"BoneName\":[x,y,z,blend] wobei x/y/z Euler-Winkel in Grad (-180 bis 180) " +
         "und blend 0.0-1.0 die Übergangsgeschwindigkeit. " +
+        "Nutze nur die MINIMALSTE nötige Anzahl an Knochen für die Bewegung (3-8 Knochen). " +
         "Antworte NUR mit dem JSON-Objekt, keine Erklärungen, kein Markdown. " +
-        "Beispiel: {\"Spine\":[15,0,0,0.5],\"LeftUpperArm\":[-20,0,30,0.6]}";
+        "Beispiele:\n" +
+        "  Arm heben: {\"RightUpperArm\":[-80,0,40,0.6],\"RightLowerArm\":[45,0,0,0.5]}\n" +
+        "  Beugen: {\"Spine\":[20,0,0,0.7],\"UpperChest\":[15,0,0,0.7],\"Neck\":[10,0,0,0.5]}";
 
     private async Task InterpretMotionAsync(string description)
     {
         try
         {
+            // Use reasoning model when available; fall back to chat model for structured JSON extraction
+            var motionModel = string.IsNullOrWhiteSpace(Settings.ReasoningModel)
+                ? Settings.ModelName
+                : Settings.ReasoningModel;
+            // /no_think prefix disables qwen3 chain-of-thought for faster structured extraction
             var messages = new[]
             {
                 new { role = "system", content = _motionSystemPrompt },
-                new { role = "user",   content = description }
+                new { role = "user",   content = "/no_think " + description }
             };
-            var response = await _ollama.ChatAsync(Settings.ReasoningModel, messages, temperature: 0.2f);
+            var response = await _ollama.ChatAsync(motionModel, messages, temperature: 0.2f);
             if (string.IsNullOrWhiteSpace(response)) return;
 
+            // Strip <think>…</think> blocks (qwen3/deepseek-r1 reasoning chains contain stray { })
+            var stripped = _thinkTagPattern.Replace(response, string.Empty).Trim();
+
             // Extract JSON object from response (model might add surrounding text)
-            var start = response.IndexOf('{');
-            var end   = response.LastIndexOf('}');
+            var start = stripped.IndexOf('{');
+            var end   = stripped.LastIndexOf('}');
             if (start < 0 || end <= start) return;
-            var json = response[start..(end + 1)];
+            var json = stripped[start..(end + 1)];
 
             // Build learnPose-compatible JSON and fire it as a one-shot pose
             var poseJson = BuildMotionPoseJson(json);
@@ -2921,9 +3476,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 if (prop.Value.ValueKind != System.Text.Json.JsonValueKind.Array) continue;
                 var arr = prop.Value;
-                if (arr.GetArrayLength() < 4) continue;
+                int len = arr.GetArrayLength();
+                if (len < 3) continue;
+                // Blend defaults to 0.8 when omitted (3-element array)
+                string blend = len >= 4 ? arr[3].ToString() : "0.8";
                 if (!first) sb.Append(',');
-                sb.Append($"\"{prop.Name}\":[{arr[0]},{arr[1]},{arr[2]},{arr[3]}]");
+                sb.Append($"\"{prop.Name}\":[{arr[0]},{arr[1]},{arr[2]},{blend}]");
                 first = false;
             }
             sb.Append("}}");
@@ -2946,6 +3504,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public event Action<string>?                   MorphChangeRequested;        // JSON: {bustSize:0.8, hipWidth:0.6, …}
     public event Action<string>?                   MotionRequested;             // raw JSON pose from motion interpreter
     public event Action<object>?                   UnityCommandRequested;       // arbitrary command to Unity (from character creator)
+    /// Fires ~20x/sec during EdgeTTS playback with peak audio amplitude (0-1).
+    /// Companion3D subscribes and forwards to UnityBridge.SendLipSync.
+    public event Action<float>?                    TtsAmplitude;
     public void SendUnityCommand(object cmd)    => UnityCommandRequested?.Invoke(cmd);
 
     private void OnMessageTokenReceived(ChatMessage msg) => MessageTokenReceived?.Invoke(msg);
@@ -3023,15 +3584,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 {
                     AddMessage(ChatMessage.Assistant(
                         "## Verfügbare Posen\n" +
-                        "**Basis:** wave, nod, shake, tilt_head, shrug, bow, look_away, wink, point\n" +
+                        "**Basis:** wave, nod, shake, tilt_head, shrug, bow, look_away, wink, point, head_down, show_back\n" +
                         "**Ausdrucksstark:** clap, thumbs_up, hands_on_hips, facepalm, victory, think, lean_forward,\n" +
-                        "  stretch, dance, excited, angry, shy, salute, jazz_hands, cool, peek, spin, jump,\n" +
-                        "  air_kiss, finger_guns, heart_hands, idol_pose, flex, dramatic_pose, arrogant\n" +
+                        "  stretch, dance, excited, angry, shy, salute, jazz_hands, cool, peek, spin, jump, run_away,\n" +
+                        "  air_kiss, blow_kiss, finger_guns, heart_hands, idol_pose, flex, dramatic_pose, arrogant,\n" +
+                        "  snuggle_lean, head_scratch, write_in_air, cartwheel, handstand\n" +
                         "**Körperlich/Sinnlich:** back_arch, hip_sway, seductive_lean, lounging, over_shoulder,\n" +
                         "  hip_tilt, body_wave, chest_forward, cat_stretch, strut, sensual_tilt, alluring_look,\n" +
-                        "  writhe, embrace_self, sway, lip_lick, lip_bite, hair_stroke, play_clothing\n" +
-                        "**Intim/Explizit:** undress, unbutton, drop_clothing, naked_lounge, lie_down,\n" +
-                        "  spread_legs, beckoning, self_touch, provocative_pose, bend_forward, slow_turn, erotic_pose\n\n" +
+                        "  writhe, embrace_self, sway, lip_lick, lip_bite, hair_stroke, play_clothing,\n" +
+                        "  reach_up, runway, remove_hoodie, slow_turn\n" +
+                        "**Intim/Explizit:** undress, unbutton, drop_clothing, naked_lounge, lie_down, sleep,\n" +
+                        "  spread_legs, beckoning, self_touch, provocative_pose, bend_forward, erotic_pose\n\n" +
                         "Tippe `/pose <name>` oder schreib `[POSE: name]` im Chat."));
                 }
                 else if (!string.IsNullOrWhiteSpace(arg))
@@ -3507,7 +4070,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     "• `/backup` – Alle Daten als ZIP auf Desktop sichern\n" +
                     "• `/analyze [frage]` – Zwischenablage analysieren lassen (kopiere erst Text/Code)\n" +
                     "• `/paste [frage]` – Alias für /analyze\n" +
-                    "• `/describe [frage]` – Letztes Bild mit Vision-KI beschreiben (braucht llava oder llama3.2-vision)\n" +
+                    "• `/describe [frage]` – Letztes Bild mit Vision-KI beschreiben (braucht minicpm-v oder llava)\n" +
+                    "• `Ctrl+V` im Eingabefeld – Bild aus Zwischenablage einfügen + Vision-Analyse\n" +
+                    "• Drag & Drop – Bilddatei ins Eingabefeld ziehen für Vision-Analyse\n" +
                     "• `/impersonate <charakter>` – Temporäre Persona: AI spielt einen anderen Charakter\n" +
                     "• `/impersonate stop` – Impersonation beenden, zurück zur normalen Persona\n" +
                     "• `/lora list` – Alle verfügbaren LORAs von SD auflisten\n" +
@@ -3626,7 +4191,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     "• `/scene load <name>` – Gespeicherte Szene laden\n" +
                     "• `/scene delete <name>` – Szene löschen\n\n" +
                     "**AI-Marker (im Text eintippen):**\n" +
-                    "• `[BACKGROUND: preset/name]` – Hintergrund ändern\n" +
+                    "• `[BACKGROUND: name]` oder `[BACKGROUND: name@tageszeit]` – Hintergrund ändern (Tageszeiten: dawn/morning/noon/afternoon/evening/sunset/dusk/night/midnight)\n" +
                     "• `[OUTFIT: state]` – Kleidung ändern\n" +
                     "• `[APPEARANCE: key=value, …]` – Aussehen anpassen\n" +
                     "• `[NEWPOSE: name=x | Bone:ex,ey,ez,blend]` – Neue Pose lernen\n" +
@@ -3635,7 +4200,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     "• `[IMAGE: prompt]` – Bild generieren\n" +
                     "• `[BGIMAGE: prompt]` – Bild als Hintergrund generieren\n" +
                     "• `[SAVESCENE: name]` – Szene speichern\n" +
-                    "• `[EMOTION: name]` – Gesichtsausdruck setzen (happy/excited/sad/angry/surprised/thinking)\n\n" +
+                    "• `[LOADSCENE: name]` – Gespeicherte Szene laden\n" +
+                    "• `[LOOK: richtung]` – Blickrichtung (camera/down/up/left/right/away/dreamy)\n" +
+                    "• `[CAMERA: aufnahme]` – Kameraeinstellung (full_body/waist_up/portrait/close_up/over_shoulder/low_angle/high_angle/dutch_tilt)\n" +
+                    "• `[EMOTION: name]` – Gesichtsausdruck setzen (happy/excited/sad/angry/surprised/shy/love/proud/seductive/playful/confident/curious/dreamy/…)\n\n" +
                     "**Tastenkürzel:**\n" +
                     "• `Ctrl+R` – Letzte Antwort regenerieren\n" +
                     "• `Ctrl+D` – Letztes Bild mit Vision-AI beschreiben\n" +
@@ -4199,17 +4767,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
             case "bildanalyse":
             {
                 InputText = string.Empty;
-                var imgDir2 = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "GustavosCompanion", "images");
-                var lastImgPath = System.IO.Directory.Exists(imgDir2)
-                    ? System.IO.Directory.GetFiles(imgDir2, "*.png")
-                        .OrderByDescending(System.IO.File.GetLastWriteTime)
-                        .FirstOrDefault()
-                    : null;
+                // Prefer the most recent image message already in chat (covers SD + clipboard paste).
+                var lastImgPath = Messages
+                    .Where(m => m.IsImage && !string.IsNullOrEmpty(m.ImagePath) && System.IO.File.Exists(m.ImagePath))
+                    .LastOrDefault()?.ImagePath;
+
+                // Fall back to newest file in the SD images directory.
                 if (lastImgPath == null)
                 {
-                    AddMessage(ChatMessage.Assistant("⚠ Kein generiertes Bild gefunden. Generiere zuerst ein Bild."));
+                    var imgDir2 = System.IO.Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                        "GustavosCompanion", "images");
+                    lastImgPath = System.IO.Directory.Exists(imgDir2)
+                        ? System.IO.Directory.GetFiles(imgDir2, "*.png")
+                            .OrderByDescending(System.IO.File.GetLastWriteTime)
+                            .FirstOrDefault()
+                        : null;
+                }
+
+                if (lastImgPath == null)
+                {
+                    AddMessage(ChatMessage.Assistant("⚠ Kein Bild gefunden. Generiere ein Bild oder füge eines per Ctrl+V ein."));
                     return true;
                 }
                 var descQuestion = string.IsNullOrWhiteSpace(arg)
@@ -4267,7 +4845,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             descMsg.IsStreaming = false;
                             descMsg.Content = $"⚠ Vision-Fehler: {ex.Message}\n\n" +
                                 "Für Bildbeschreibungen wird ein Vision-Modell benötigt.\n" +
-                                "Installiere z.B. `ollama pull llava` oder `ollama pull llama3.2-vision`";
+                                "Empfohlen: `/pull minicpm-v:8b` (beste Qualität, kostenlos)\n" +
+                                "Alternativen: `ollama pull llava` · `ollama pull llama3.2-vision`";
                         });
                     }
                 }, descToken);
@@ -4294,29 +4873,33 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
                 if (clipImage != null)
                 {
-                    // Save clipboard image to temp file and send to vision AI
+                    // Save clipboard image on the UI thread first so it can be shown immediately.
+                    var tempDir  = System.IO.Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                        "GustavosCompanion", "images");
+                    System.IO.Directory.CreateDirectory(tempDir);
+                    var tempPath = System.IO.Path.Combine(tempDir, $"clipboard_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+                    try
+                    {
+                        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(clipImage));
+                        using var fs = System.IO.File.Create(tempPath);
+                        encoder.Save(fs);
+                    }
+                    catch { tempPath = ""; }
+
+                    // Show image in chat before analysis starts — correct UX ordering.
+                    if (!string.IsNullOrEmpty(tempPath))
+                        AddMessage(ChatMessage.Image(tempPath, "📋 Zwischenablage"));
+
                     var clipImgMsg = ChatMessage.Assistant("🔍 *analysiert das Bild aus der Zwischenablage...*", streaming: true);
                     AddMessage(clipImgMsg);
 
+                    var capturedPath = tempPath;
                     _ = Task.Run(async () =>
                     {
                         try
                         {
-                            // Save BitmapSource to temp PNG
-                            var tempDir  = System.IO.Path.Combine(
-                                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                                "GustavosCompanion", "images");
-                            System.IO.Directory.CreateDirectory(tempDir);
-                            var tempPath = System.IO.Path.Combine(tempDir, $"clipboard_{DateTime.Now:yyyyMMdd_HHmmss}.png");
-
-                            System.Windows.Application.Current?.Dispatcher.Invoke(() =>
-                            {
-                                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(clipImage));
-                                using var fs = System.IO.File.Create(tempPath);
-                                encoder.Save(fs);
-                            });
-
                             var descQuestion = string.IsNullOrWhiteSpace(arg)
                                 ? "Beschreibe dieses Bild detailliert auf Deutsch."
                                 : arg.Trim();
@@ -4337,7 +4920,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
                             var descSb = new System.Text.StringBuilder("🖼️ **Bild aus Zwischenablage:**\n\n");
                             await foreach (var tok in _ollama.StreamDescribeImageAsync(
-                                tempPath, descQuestion, Settings, visionModel, CancellationToken.None))
+                                capturedPath, descQuestion, Settings, visionModel, CancellationToken.None))
                             {
                                 descSb.Append(tok);
                                 var snap = descSb.ToString();
@@ -4348,8 +4931,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             {
                                 clipImgMsg.IsStreaming = false;
                                 clipImgMsg.Content = descSb.ToString().TrimEnd();
-                                // Also show the image
-                                AddMessage(ChatMessage.Image(tempPath, "Zwischenablage"));
                                 FinishAssistantTurn(clipImgMsg.Content);
                                 _chatHistory.Save(Messages);
                             });
@@ -4360,7 +4941,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             {
                                 clipImgMsg.IsStreaming = false;
                                 clipImgMsg.Content = $"⚠ Bildanalyse-Fehler: {ex.Message}\n" +
-                                    "Tipp: Installiere ein Vision-Modell: `ollama pull llava`";
+                                    "Empfohlen: `/pull minicpm-v:8b` · Alternative: `ollama pull llava`";
                             });
                         }
                     });
@@ -4839,19 +5420,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 {
                     "strand" or "beach"           => ("bikini",    "beach",    "Wir sind am Strand. Stell dich gerade ans Ufer, blinzle ins Sonnenlicht, und begrüß den Nutzer.", "standing at beach, ocean waves, golden sunset, bikini"),
                     "schlafzimmer" or "bedroom"   => ("lingerie",  "bedroom",  "Wir sind im Schlafzimmer, abends. Räkle dich auf dem Bett und grüß ihn verführerisch.", "lying on bed, seductive pose, purple neon lighting, lingerie"),
-                    "büro" or "office"             => ("clothed",   "office",   "Wir sind im Büro. Du bist heute besonders motiviert. Begrüß ihn als Chefin!", "office setting, confident pose, business attire"),
-                    "nacht" or "night"             => ("casual",    "rooftop",  "Spät nachts auf dem Dach der Stadt. Du schaust nachdenklich auf die Lichter.", "rooftop at night, city lights, contemplative mood"),
+                    "büro" or "office"             => ("formal",    "office",   "Wir sind im Büro. Du bist heute besonders motiviert. Begrüß ihn als Chefin!", "office setting, confident pose, business attire"),
+                    "nacht" or "night"             => ("casual",    "night",    "Spät nachts unter dem Sternenhimmel. Du schaust nachdenklich auf die Lichter.", "night sky, stars, dark atmosphere, contemplative mood"),
                     "roteslicht" or "red_light"    => ("nude",      "red_light","Rotes Licht taucht den Raum in Wärme. Du bist entspannt und ein wenig verführerisch.", "intimate room, red ambient lighting, seductive pose, nude"),
                     "cyber" or "cyberpunk"         => ("clothed",   "cyber",    "Cyberpunk-Metropole. Du bist eine Hackerin auf der Flucht — coolster Charakter der Stadt.", "cyberpunk city, neon lights, hacker outfit, confident"),
-                    "sakura"                       => ("clothed",   "sakura",   "Kirschblütenpark, Frühling. Petals fallen. Du tanzt leicht und strahlst Freude aus.", "japanese garden, sakura petals, dancing, spring"),
+                    "sakura"                       => ("kimono",    "sakura",   "Kirschblütenpark, Frühling. Petals fallen. Du tanzt leicht und strahlst Freude aus.", "japanese garden, sakura petals, dancing, spring, kimono"),
                     "dungeon" or "verlies"         => ("nude",      "dungeon",  "Dunkles Verlies. Du bist die Herrin hier. Selbstbewusst und geheimnisvoll.", "gothic dungeon, torchlight, dominant pose, mysterious"),
                     "pool" or "swimming"           => ("bikini",    "pool",     "Am Pool an einem heißen Tag. Du planschst, lachst und genießt das Leben.", "swimming pool, bikini, splashing water, summer fun"),
-                    "onsen" or "spa" or "bad"      => ("topless",   "bedroom",  "Entspanntes Onsen — heißes Wasser, aufsteigender Dampf, Bambusdeko. Du entspannst dich sichtlich.", "japanese onsen, steam, relaxing, bamboo, peaceful"),
-                    "cafe" or "kaffee"             => ("casual",    "studio",   "Gemütliches Café-Nachmittag. Du trinkst Kaffee und schaust versonnen aus dem Fenster.", "cozy cafe, coffee cup, warm lighting, relaxed, window"),
-                    "wald" or "forest" or "nature" => ("casual",    "sakura",   "Ein verzauberter Wald, das Licht fällt durch die Blätter. Du wirkst fast wie eine Fee.", "magical forest, sunbeams through trees, enchanted, nature"),
-                    "weltraum" or "space" or "sci_fi" => ("clothed","cyber",    "Raumstation, Schwerelosigkeit. Du schaust durch das Fenster auf die Erde. Überwältigt, fasziniert.", "space station window, earth view, zero gravity, sci-fi"),
-                    "gym" or "sport" or "training" => ("casual",    "studio",   "Sporttraining nach dem Workout. Du bist schweißnass und stolz. Zeig Muskeln!", "gym, workout, athletic, sports outfit, confident, toned"),
-                    "küche" or "kitchen" or "kochen" => ("casual",  "studio",   "Du kochst etwas Leckeres. Schürze an, Kochlöffel in der Hand — und trotzdem stylisch!", "kitchen, cooking, apron, home, warm lighting, cheerful"),
+                    "onsen" or "spa" or "bad"      => ("nude_partial", "onsen", "Entspanntes Onsen — heißes Wasser, aufsteigender Dampf, Bambusdeko. Du entspannst dich sichtlich.", "japanese onsen, steam, relaxing, bamboo, peaceful"),
+                    "cafe" or "kaffee"             => ("casual",    "cafe",     "Gemütliches Café-Nachmittag. Du trinkst Kaffee und schaust versonnen aus dem Fenster.", "cozy cafe, coffee cup, warm lighting, relaxed, window"),
+                    "wald" or "forest" or "nature" => ("casual",    "forest",   "Ein verzauberter Wald, das Licht fällt durch die Blätter. Du wirkst fast wie eine Fee.", "magical forest, sunbeams through trees, enchanted, nature"),
+                    "weltraum" or "space" or "sci_fi" => ("clothed","space",    "Raumstation, Schwerelosigkeit. Du schaust durch das Fenster auf die Erde. Überwältigt, fasziniert.", "space station window, earth view, zero gravity, sci-fi"),
+                    "gym" or "sport" or "training" => ("sportswear","gym",      "Sporttraining nach dem Workout. Du bist schweißnass und stolz. Zeig Muskeln!", "gym, workout, athletic, sports outfit, confident, toned"),
+                    "küche" or "kitchen" or "kochen" => ("casual",  "kitchen",  "Du kochst etwas Leckeres. Schürze an, Kochlöffel in der Hand — und trotzdem stylisch!", "kitchen, cooking, apron, home, warm lighting, cheerful"),
                     _  /* default random */        => ("casual",    "studio",   "Denke dir eine interessante Situation aus und fang direkt an.", "studio, casual pose")
                 };
 
@@ -5044,11 +5625,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
             case "randomoutfit":
             {
                 InputText = string.Empty;
-                var outfits = new[] { "clothed", "casual", "bikini", "underwear", "lingerie", "topless", "nude" };
+                var outfits = new[] { "casual", "dress", "sportswear", "pajamas", "swimwear", "bikini",
+                                      "underwear", "lingerie", "nude_partial", "nude", "schoolgirl", "maid", "kimono" };
                 // Weight towards SFW unless explicit mode is on
                 string[] pool = Settings.ExplicitImagesEnabled
                     ? outfits
-                    : ["clothed", "clothed", "casual", "casual", "bikini", "underwear", "lingerie"];
+                    : ["casual", "casual", "dress", "sportswear", "pajamas", "swimwear", "bikini",
+                       "underwear", "lingerie", "schoolgirl", "maid", "kimono"];
                 var randomOutfit = pool[_rng.Next(pool.Length)];
                 FireOutfitTransitionGesture(randomOutfit);
                 OutfitChangeRequested?.Invoke(randomOutfit);
@@ -11696,7 +12279,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         // Background presets
         var bgPresets = new[] { "bedroom", "studio", "nature", "cyber", "beach", "hotel",
-                                "forest", "red_light", "rooftop", "dungeon", "sakura", "office", "pool" };
+                                "forest", "red_light", "rooftop", "dungeon", "sakura", "office", "pool",
+                                "night", "space", "gym", "onsen", "cafe", "kitchen", "living_room" };
         if (lower.Contains("hintergrund") || lower.Contains("background"))
         {
             foreach (var p in bgPresets)
@@ -11878,7 +12462,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 ct: ct);
 
             pollCts.Cancel();
-            await pollTask.ConfigureAwait(false);
+            try { await pollTask.ConfigureAwait(false); } catch { } // suppress TaskCanceledException
 
             Messages.Remove(loadMsg);
             if (path != null)
@@ -12029,6 +12613,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (dt.Date == DateTime.Today)               return "Heute";
         if (dt.Date == DateTime.Today.AddDays(-1))   return "Gestern";
         return dt.ToString("dd. MMMM", new System.Globalization.CultureInfo("de-DE"));
+    }
+
+    /// Called by ChatView when the user pastes an image from clipboard (Ctrl+V).
+    /// Adds the image as a chat message and auto-triggers vision describe.
+    public void AddPastedImageAndDescribe(string imagePath)
+    {
+        AddMessage(ChatMessage.Image(imagePath, "📋 Clipboard-Bild"));
+        // Inject /describe so the vision model describes it immediately
+        InputText = "/describe Beschreibe dieses Bild auf Deutsch.";
+        SendCommand.Execute(null);
     }
 
     // ── Regenerate last response (with swipe support) ─────────────────────────
@@ -12519,6 +13113,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _voiceSvc.Dispose();
         _imageGen.Dispose();
         _ollama.Dispose();
+        // Persist relationship and chat history on exit so no data is lost
+        Relationship.Save();
+        _settingsSvc.Save(Settings);
+        _chatHistory.Save(Messages);
+        Memory.Save();
         Db.Dispose();
         Brain?.Dispose();
         Rag?.Dispose();

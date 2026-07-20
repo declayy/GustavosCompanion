@@ -34,6 +34,10 @@ public sealed class EdgeTtsService : IDisposable
     public event Action?         SpeechFinished;
     public event Action<string>? Error;
 
+    /// Fires roughly every 50ms during audio playback with the peak amplitude (0-1).
+    /// Wire this to UnityBridge.SendLipSync for real-time lip sync.
+    public event Action<float>? AmplitudeUpdate;
+
     // ── Configuration ─────────────────────────────────────────────────────────
 
     public void Configure(string voice, float ratePercent = 0f, float pitchHz = 0f)
@@ -64,6 +68,11 @@ public sealed class EdgeTtsService : IDisposable
         ["proud"]       = ( +5f,  +5f),
         ["neutral"]     = (  0f,   0f),
         ["disgust"]     = ( +8f, -12f),
+        ["seductive"]   = (-10f,  -8f),  // slow, lower pitch
+        ["playful"]     = (+15f, +12f),  // upbeat, higher pitch
+        ["confident"]   = ( +5f,  -5f),  // measured, slightly lower
+        ["curious"]     = ( +8f, +10f),  // slightly faster, higher
+        ["dreamy"]      = (-18f, +5f),   // slow, slightly elevated
     };
 
     private string? _currentEmotion;
@@ -105,7 +114,7 @@ public sealed class EdgeTtsService : IDisposable
             var mp3 = await SynthesizeAsync(text, ct);
             if (mp3 == null || mp3.Length == 0) return;
 
-            await PlayMp3Async(mp3, ct);
+            await PlayMp3Async(mp3, AmplitudeUpdate, ct);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -115,6 +124,8 @@ public sealed class EdgeTtsService : IDisposable
         }
         finally
         {
+            // Signal silence so Unity mouth closes after speech ends
+            AmplitudeUpdate?.Invoke(0f);
             SpeechFinished?.Invoke();
         }
     }
@@ -207,7 +218,7 @@ public sealed class EdgeTtsService : IDisposable
 
     // ── Audio playback ────────────────────────────────────────────────────────
 
-    private static async Task PlayMp3Async(byte[] mp3, CancellationToken ct)
+    private static async Task PlayMp3Async(byte[] mp3, Action<float>? ampCallback, CancellationToken ct)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ct.Register(() => tcs.TrySetCanceled());
@@ -215,7 +226,25 @@ public sealed class EdgeTtsService : IDisposable
         using var ms     = new MemoryStream(mp3);
         using var reader = new Mp3FileReader(ms);
         using var output = new WaveOutEvent();
-        output.Init(reader);
+
+        if (ampCallback != null)
+        {
+            // MeteringSampleProvider fires StreamVolume every N samples (~50ms at 24kHz = 1200 samples)
+            var sampleProvider = reader.ToSampleProvider();
+            int samplesPerBlock = sampleProvider.WaveFormat.SampleRate / 20; // 20 times/sec = 50ms
+            var meter = new NAudio.Wave.SampleProviders.MeteringSampleProvider(sampleProvider, samplesPerBlock);
+            meter.StreamVolume += (_, e) =>
+            {
+                float peak = e.MaxSampleValues.Length > 0 ? e.MaxSampleValues[0] : 0f;
+                ampCallback(peak);
+            };
+            output.Init(meter);
+        }
+        else
+        {
+            output.Init(reader);
+        }
+
         output.PlaybackStopped += (_, _) => tcs.TrySetResult(true);
         output.Play();
 

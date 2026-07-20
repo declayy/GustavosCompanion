@@ -445,6 +445,28 @@
                                 </TextBlock.Style>
                             </TextBlock>
                         </StackPanel>
+                        <!-- Smart routing model tag — shown when SmartRouting selected a specific model -->
+                        <TextBlock Margin="0,4,0,0" FontSize="9" Foreground="#4A4870"
+                                   Text="{Binding ModelTag, StringFormat='⚡ {0}'}"
+                                   ToolTip="Modell ausgewählt durch Smart Routing">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ModelTag}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsAssistant}" Value="True"/>
+                                                <Condition Binding="{Binding IsStreaming}" Value="False"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <!-- Message reaction buttons — only for assistant messages, hidden while streaming -->
                         <StackPanel Orientation="Horizontal"
                                     HorizontalAlignment="Left"
@@ -795,7 +817,10 @@
                                  VerticalContentAlignment="Top"
                                  IsEnabled="{Binding IsGenerating, Converter={StaticResource InvBool}}"
                                  KeyDown="InputBox_KeyDown"
-                                 TextChanged="InputBox_TextChanged"/>
+                                 TextChanged="InputBox_TextChanged"
+                                 AllowDrop="True"
+                                 Drop="InputBox_Drop"
+                                 DragOver="InputBox_DragOver"/>
                         <!-- Character counter (top-right inside box, visible only when typing) -->
                         <TextBlock HorizontalAlignment="Right"
                                    VerticalAlignment="Top"

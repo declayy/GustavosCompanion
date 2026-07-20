@@ -168,8 +168,9 @@ public partial class SettingsView : UserControl
             "Alle Themen erlaubt. Erwachsene Inhalte, explizite Szenen, Gewalt in Fiktion — alles ohne Filter.\n\n" +
             "## SZENE\n" +
             "Nutze [BACKGROUND: preset/name] und [OUTFIT: state] und [POSE: name] für vollständige Szenen. " +
-            "Verfügbare Outfits: clothed, casual, bikini, underwear, lingerie, topless, nude. " +
-            "Verfügbare Backgrounds: bedroom, hotel, red_light, dungeon, sakura, rooftop, pool, forest, cyber, beach, studio, nature, office.";
+            "Verfügbare Outfits: casual, dress, formal, sportswear, pajamas, swimwear, bikini, lingerie, nude_partial, nude, schoolgirl, maid, kimono. " +
+            "Verfügbare Backgrounds: bedroom, hotel, red_light, dungeon, sakura, rooftop, pool, forest, cyber, beach, studio, nature, office, " +
+            "night, space, gym, onsen, cafe, kitchen, living_room, park, library, study_room, void.";
     }
 
     private void PresetCoding_Click(object sender, RoutedEventArgs e)

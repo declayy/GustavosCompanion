@@ -113,8 +113,18 @@ public class DazPhysicsSetup : MonoBehaviour
         void BuildChain(Transform t, int depth)
         {
             if (depth <= 0 || t == null) return;
-            _points.Add(new BonePoint { Bone = t, Pos = t.position, PrevPos = t.position,
-                                        LocalRestPos = t.localPosition });
+            float restLen = _points.Count > 0
+                ? Vector3.Distance(t.position, _points[_points.Count - 1].Bone.position)
+                : 0f;
+            _points.Add(new BonePoint
+            {
+                Bone         = t,
+                Pos          = t.position,
+                PrevPos      = t.position,
+                LocalRestPos = t.localPosition,
+                LocalRestRot = t.localRotation,
+                RestLength   = restLen,
+            });
             foreach (Transform child in t)
                 BuildChain(child, depth - 1);
         }
@@ -122,7 +132,7 @@ public class DazPhysicsSetup : MonoBehaviour
         public void Simulate(float dt)
         {
             if (_points.Count == 0) return;
-            // Root is pinned to its actual bone transform
+            // Root is pinned to the actual bone transform (driven by animation)
             _points[0].Pos = _points[0].Bone.position;
 
             for (int i = 1; i < _points.Count; i++)
@@ -133,20 +143,18 @@ public class DazPhysicsSetup : MonoBehaviour
                 var velocity = (p.Pos - p.PrevPos) * (1f - _damping);
                 p.PrevPos    = p.Pos;
                 p.Pos       += velocity;
-                p.Pos.y     -= _gravity * 9.81f * dt * dt; // gravity
+                p.Pos.y     -= _gravity * 9.81f * dt * dt;
 
                 // Spring: pull toward parent's transformed rest position
                 var parent = _points[i - 1];
-                var target = parent.Bone.TransformPoint(
-                    _points[i].Bone.parent == parent.Bone
-                        ? _points[i].LocalRestPos
-                        : _points[i].Bone.localPosition);
+                var target = parent.Bone.TransformPoint(_points[i].LocalRestPos);
                 p.Pos = Vector3.Lerp(p.Pos, target, _stiffness);
 
-                // Maintain bone length constraint
-                var dir  = (p.Pos - parent.Pos).normalized;
-                var len  = Vector3.Distance(_points[i].Bone.position, parent.Bone.position);
-                p.Pos    = parent.Pos + dir * len;
+                // Maintain rest bone length (not current animated length — avoids drift)
+                var dir = (p.Pos - parent.Pos).normalized;
+                var len = p.RestLength > 0.0001f ? p.RestLength
+                          : Vector3.Distance(_points[i].Bone.position, parent.Bone.position);
+                p.Pos = parent.Pos + dir * len;
 
                 _points[i] = p;
             }
@@ -154,27 +162,40 @@ public class DazPhysicsSetup : MonoBehaviour
 
         public void ApplyToTransforms()
         {
-            for (int i = 1; i < _points.Count; i++)
+            // Rotate each parent bone so it points toward the physics child position.
+            // We reset each parent to its rest rotation first so child.Bone.position
+            // gives us the rest-pose world position of the child — orientation-independent,
+            // works for any bone axis direction (DAZ bones are not always -Y).
+            for (int i = 0; i < _points.Count - 1; i++)
             {
-                var p      = _points[i];
-                var parent = _points[i - 1];
+                var parent = _points[i];
+                var child  = _points[i + 1];
 
-                var dir    = (p.Pos - parent.Pos);
-                if (dir.sqrMagnitude < 0.0001f) continue;
+                // Restore rest rotation so child bone.position reflects rest-pose world pos
+                parent.Bone.localRotation = parent.LocalRestRot;
 
-                p.Bone.rotation = Quaternion.FromToRotation(
-                    p.Bone.parent.TransformDirection(Vector3.down), dir) * p.Bone.parent.rotation;
+                var restDir    = child.Bone.position - parent.Bone.position;
+                var physicsDir = child.Pos           - parent.Pos;
+
+                if (restDir.sqrMagnitude < 0.0001f || physicsDir.sqrMagnitude < 0.0001f)
+                    continue;
+
+                // Rotate parent from rest child-direction to physics child-direction
+                parent.Bone.rotation = Quaternion.FromToRotation(
+                    restDir.normalized, physicsDir.normalized) * parent.Bone.rotation;
             }
         }
 
-        public void Destroy() { } // cleanup if needed later
+        public void Destroy() { }
 
         struct BonePoint
         {
-            public Transform Bone;
-            public Vector3   Pos;
-            public Vector3   PrevPos;
-            public Vector3   LocalRestPos;
+            public Transform  Bone;
+            public Vector3    Pos;
+            public Vector3    PrevPos;
+            public Vector3    LocalRestPos;
+            public Quaternion LocalRestRot;
+            public float      RestLength;
         }
     }
 }

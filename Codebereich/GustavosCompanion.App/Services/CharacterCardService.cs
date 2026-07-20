@@ -238,7 +238,7 @@ public sealed class CharacterCardService
                     Enabled = entry.Enabled,
                     Priority = entry.Priority,
                     Position = entry.Position,
-                    Match   = "keyword",
+                    Match   = "any",
                 };
                 lorebook.AddOrUpdate(loreEntry);
             }

@@ -125,6 +125,37 @@ public class DazEmotionController : MonoBehaviour
         {
             ("eCTRLSmile",         15f),
         },
+        ["seductive"] = new[]
+        {
+            ("eCTRLSmile",         45f),
+            ("eCTRLEyesNarrow",    55f),
+            ("eCTRLLipStretch",    15f),
+        },
+        ["playful"] = new[]
+        {
+            ("eCTRLSmile",         75f),
+            ("eCTRLBrowUp",        35f),
+            ("eCTRLCheekPuff",     20f),
+            ("eCTRLEyesNarrow",    10f),
+        },
+        ["confident"] = new[]
+        {
+            ("eCTRLSmile",         55f),
+            ("eCTRLBrowUp",        20f),
+            ("eCTRLLipStretch",    10f),
+        },
+        ["curious"] = new[]
+        {
+            ("eCTRLBrowUp",        45f),
+            ("eCTRLEyesWide",      30f),
+            ("eCTRLBrowInnerUp",   25f),
+        },
+        ["dreamy"] = new[]
+        {
+            ("eCTRLSmile",         35f),
+            ("eCTRLEyesNarrow",    45f),
+            ("eCTRLBrowInnerUp",   15f),
+        },
     };
 
     // Viseme targets for lip sync (0-100)
@@ -162,6 +193,11 @@ public class DazEmotionController : MonoBehaviour
     // Emotion intensity modifier (0-1), for "slightly happy" vs "very happy"
     float _intensity = 1.0f;
 
+    // Audio-driven lip sync: WPF sends real amplitude (0-1) every ~50ms via pipe.
+    // Decays quickly so the sine-wave fallback kicks in if no data arrives.
+    float _lipAmp;
+    const float LipAmpDecay = 12f; // units/sec — drains in ~83ms without new data
+
     // ── Public API ────────────────────────────────────────────────────────────
 
     /// Set emotion with optional intensity (0.0-1.0, default 1.0).
@@ -198,6 +234,10 @@ public class DazEmotionController : MonoBehaviour
         Debug.Log($"[DazEmotionController] Mapped {_shapeMap.Count} BlendShapes across {_renderers.Length} renderers");
         SetEmotion("idle");
     }
+
+    /// Called by CompanionEntry with real audio amplitude (0-1) from WPF NAudio metering.
+    /// Overrides the sine-wave lip flap while audio data is arriving; decays on silence.
+    public void SetLipAmp(float amp) => _lipAmp = Mathf.Clamp01(amp);
 
     public void SetEmotion(string name)
     {
@@ -261,13 +301,31 @@ public class DazEmotionController : MonoBehaviour
             if (_microDuration <= 0f) _microShape = "";
         }
 
-        // Lip-flap visemes during talking
+        // Lip-flap visemes during talking.
+        // If real audio amplitude is arriving (SetLipAmp called from WPF), use it.
+        // Otherwise fall back to organic sine-wave so offline TTS still animates.
+        _lipAmp = Mathf.MoveTowards(_lipAmp, 0f, Time.deltaTime * LipAmpDecay);
+
         if (IsTalking)
         {
-            TalkPhase += Time.deltaTime * (5f + Mathf.Sin(TalkPhase * 0.25f) * 1.5f);
-            float aa = Mathf.Max(0f, Mathf.Sin(TalkPhase))                * 80f;
-            float ih = Mathf.Max(0f, Mathf.Sin(TalkPhase * 1.7f  + 1.2f)) * 40f;
-            float ou = Mathf.Max(0f, Mathf.Sin(TalkPhase * 0.85f + 2.4f)) * 35f;
+            float aa, ih, ou;
+            if (_lipAmp > 0.02f)
+            {
+                // Audio-driven: amplitude directly maps to mouth open
+                float a = _lipAmp;
+                aa = a * 85f;
+                ih = Mathf.Max(0f, Mathf.Sin(TalkPhase * 1.7f + 1.2f)) * a * 45f;
+                ou = Mathf.Max(0f, Mathf.Sin(TalkPhase * 0.85f + 2.4f)) * a * 40f;
+                TalkPhase += Time.deltaTime * (4f + a * 4f);
+            }
+            else
+            {
+                // Sine-wave fallback (Piper/SAPI or no amp data)
+                TalkPhase += Time.deltaTime * (5f + Mathf.Sin(TalkPhase * 0.25f) * 1.5f);
+                aa = Mathf.Max(0f, Mathf.Sin(TalkPhase))                * 80f;
+                ih = Mathf.Max(0f, Mathf.Sin(TalkPhase * 1.7f  + 1.2f)) * 40f;
+                ou = Mathf.Max(0f, Mathf.Sin(TalkPhase * 0.85f + 2.4f)) * 35f;
+            }
             SetShape("vAA",              aa);
             SetShape("eCTRLMouthOpen",   aa * 0.6f);
             SetShape("vIH",              ih);
@@ -276,10 +334,12 @@ public class DazEmotionController : MonoBehaviour
         }
         else
         {
-            SetShape("vAA", 0f);
-            SetShape("vIH", 0f);
-            SetShape("vOH", 0f);
-            SetShape("eCTRLMouthOpen", 0f);
+            SetShape("vAA",             0f);
+            SetShape("vIH",             0f);
+            SetShape("vOH",             0f);
+            SetShape("eCTRLMouthOpen",  0f);
+            SetShape("eCTRLLipsPucker", 0f);
+            TalkPhase = 0f;
         }
     }
 

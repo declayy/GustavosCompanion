@@ -194,17 +194,33 @@ public class BoolToTaskbarProgressConverter : IValueConverter
 [ValueConversion(typeof(EmotionState), typeof(Brush))]
 public class EmotionToGlowBrushConverter : IValueConverter
 {
+    private static readonly SolidColorBrush _happy     = Freeze(0xFF, 0xC8, 0x00); // warm gold
+    private static readonly SolidColorBrush _thinking  = Freeze(0x00, 0xCC, 0xFF); // cyan
+    private static readonly SolidColorBrush _talking   = Freeze(0x34, 0xD3, 0x99); // teal-green
+    private static readonly SolidColorBrush _sad       = Freeze(0x66, 0x88, 0xBB); // steel blue
+    private static readonly SolidColorBrush _angry     = Freeze(0xFF, 0x44, 0x44); // red
+    private static readonly SolidColorBrush _excited   = Freeze(0xFF, 0x77, 0x00); // orange
+    private static readonly SolidColorBrush _surprised = Freeze(0xFF, 0xBB, 0x33); // amber
+    private static readonly SolidColorBrush _idle      = Freeze(0x3D, 0x3A, 0x6B); // idle purple
+
+    private static SolidColorBrush Freeze(byte r, byte g, byte b)
+    {
+        var b2 = new SolidColorBrush(Color.FromRgb(r, g, b));
+        b2.Freeze();
+        return b2;
+    }
+
     public object Convert(object value, Type t, object p, CultureInfo c) =>
         value is EmotionState e ? e switch
         {
-            EmotionState.Happy     => new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x00)), // warm gold
-            EmotionState.Thinking  => new SolidColorBrush(Color.FromRgb(0x00, 0xCC, 0xFF)), // cyan
-            EmotionState.Talking   => new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)), // teal-green
-            EmotionState.Sad       => new SolidColorBrush(Color.FromRgb(0x66, 0x88, 0xBB)), // steel blue
-            EmotionState.Angry     => new SolidColorBrush(Color.FromRgb(0xFF, 0x44, 0x44)), // red
-            EmotionState.Excited   => new SolidColorBrush(Color.FromRgb(0xFF, 0x77, 0x00)), // orange
-            EmotionState.Surprised => new SolidColorBrush(Color.FromRgb(0xFF, 0xBB, 0x33)), // amber
-            _                      => new SolidColorBrush(Color.FromRgb(0x3D, 0x3A, 0x6B)), // idle purple
+            EmotionState.Happy     => _happy,
+            EmotionState.Thinking  => _thinking,
+            EmotionState.Talking   => _talking,
+            EmotionState.Sad       => _sad,
+            EmotionState.Angry     => _angry,
+            EmotionState.Excited   => _excited,
+            EmotionState.Surprised => _surprised,
+            _                      => _idle,
         } : Brushes.Transparent;
 
     public object ConvertBack(object value, Type t, object p, CultureInfo c) =>

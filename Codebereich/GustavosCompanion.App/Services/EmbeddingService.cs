@@ -11,10 +11,11 @@ public sealed class EmbeddingService
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
     private string _host  = "http://localhost:11434";
-    private string _model = "mxbai-embed-large"; // 512-dim, SOTA retrieval model (2024)
+    private string _model = "mxbai-embed-large"; // 1024-dim, SOTA retrieval model (2024)
 
     // Avoids re-embedding the same text multiple times within a session (e.g. repeated queries).
     private readonly ConcurrentDictionary<string, float[]> _cache = new(StringComparer.Ordinal);
+    private const int CacheMaxEntries = 512;
 
     public void Configure(string host, string? model = null)
     {
@@ -45,6 +46,13 @@ public sealed class EmbeddingService
                 var vec = new float[first.GetArrayLength()];
                 int i = 0;
                 foreach (var v in first.EnumerateArray()) vec[i++] = v.GetSingle();
+                // Evict oldest 64 entries when cap is reached
+                if (_cache.Count >= CacheMaxEntries)
+                {
+                    int toRemove = 64;
+                    foreach (var k in _cache.Keys.Take(toRemove))
+                        _cache.TryRemove(k, out _);
+                }
                 _cache[text] = vec;
                 return vec;
             }

@@ -61,6 +61,19 @@ public static class PoseLibrary
         ["writhe"]          = 4.0f,
         ["embrace_self"]    = 3.5f,
         ["sway"]            = 4.0f,
+        ["hair_stroke"]     = 2.5f,
+        ["beckoning"]       = 3.0f,
+        ["naked_lounge"]    = 8.0f,
+        ["slow_turn"]       = 3.0f,
+        ["blow_kiss"]       = 2.0f,
+        ["show_back"]       = 3.0f,
+        ["snuggle_lean"]    = 4.0f,
+        ["head_scratch"]    = 1.5f,
+        ["write_in_air"]    = 3.0f,
+        ["remove_hoodie"]   = 2.0f,
+        ["run_away"]        = 2.0f,
+        ["cartwheel"]       = 2.0f,
+        ["handstand"]       = 3.0f,
     };
 
     public static float GetHold(string name) =>
@@ -504,6 +517,118 @@ public static class PoseLibrary
             new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-60f, 0f,  25f), BlendSeconds = 0.50f },
             new BonePose { Bone = HumanBodyBones.RightLowerArm, LocalRotation = Quaternion.Euler( 40f, 0f,   0f), BlendSeconds = 0.50f },
             new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler(-5f, 10f,  -8f), BlendSeconds = 0.45f },
+        },
+
+        ["hair_stroke"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-90f,  0f, 20f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.RightLowerArm, LocalRotation = Quaternion.Euler( 30f,  0f,  0f), BlendSeconds = 0.40f },
+            new BonePose { Bone = HumanBodyBones.RightHand,     LocalRotation = Quaternion.Euler(  0f,-20f,  0f), BlendSeconds = 0.35f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler(  5f, 10f, -5f), BlendSeconds = 0.35f },
+        },
+
+        ["beckoning"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-50f,  0f, 20f), BlendSeconds = 0.40f },
+            new BonePose { Bone = HumanBodyBones.RightLowerArm, LocalRotation = Quaternion.Euler( 60f,  0f,  0f), BlendSeconds = 0.35f },
+            new BonePose { Bone = HumanBodyBones.RightHand,     LocalRotation = Quaternion.Euler(-40f,  0f,  0f), BlendSeconds = 0.30f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler(  5f,  8f,  5f), BlendSeconds = 0.30f },
+        },
+
+        ["naked_lounge"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.Hips,          LocalRotation = Quaternion.Euler(-15f, 5f,  8f), BlendSeconds = 0.60f },
+            new BonePose { Bone = HumanBodyBones.Spine,         LocalRotation = Quaternion.Euler(-20f, 0f, -5f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.LeftUpperLeg,  LocalRotation = Quaternion.Euler( 60f, 0f,-10f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.RightUpperLeg, LocalRotation = Quaternion.Euler( 40f,20f,  5f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.LeftLowerLeg,  LocalRotation = Quaternion.Euler(-25f, 0f,  0f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.RightLowerLeg, LocalRotation = Quaternion.Euler(-15f, 0f,  0f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.LeftUpperArm,  LocalRotation = Quaternion.Euler(-30f, 0f,-20f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-40f, 0f, 15f), BlendSeconds = 0.50f },
+        },
+
+        ["slow_turn"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.Hips,   LocalRotation = Quaternion.Euler(0f,  8f, 0f), BlendSeconds = 0.60f },
+            new BonePose { Bone = HumanBodyBones.Spine,  LocalRotation = Quaternion.Euler(0f, 15f, 0f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.Chest,  LocalRotation = Quaternion.Euler(0f, 10f, 0f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.Head,   LocalRotation = Quaternion.Euler(0f,-20f, 5f), BlendSeconds = 0.40f },
+        },
+
+        ["over_shoulder"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.Hips,   LocalRotation = Quaternion.Euler(0f, 10f, 0f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.Spine,  LocalRotation = Quaternion.Euler(0f, 30f, 0f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.Chest,  LocalRotation = Quaternion.Euler(0f, 15f, 0f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.Head,   LocalRotation = Quaternion.Euler(8f,-30f, 0f), BlendSeconds = 0.35f },
+        },
+
+        ["blow_kiss"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-30f, 0f,-35f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.RightLowerArm, LocalRotation = Quaternion.Euler(-20f, 0f,  0f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler(  5f,10f,  8f), BlendSeconds = 0.40f },
+            new BonePose { Bone = HumanBodyBones.Neck,          LocalRotation = Quaternion.Euler(  2f, 4f,  3f), BlendSeconds = 0.40f },
+        },
+
+        ["show_back"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.Hips,  LocalRotation = Quaternion.Euler(0f, 170f, 0f), BlendSeconds = 0.65f },
+            new BonePose { Bone = HumanBodyBones.Head,  LocalRotation = Quaternion.Euler(-5f,  0f, 0f), BlendSeconds = 0.50f },
+        },
+
+        ["snuggle_lean"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.Spine,      LocalRotation = Quaternion.Euler(-5f, 15f,  8f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.UpperChest, LocalRotation = Quaternion.Euler(-3f, 10f,  5f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.Head,       LocalRotation = Quaternion.Euler(10f, 20f,  5f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.Neck,       LocalRotation = Quaternion.Euler( 5f, 10f,  3f), BlendSeconds = 0.50f },
+        },
+
+        ["head_scratch"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-80f, 0f, 40f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.RightLowerArm, LocalRotation = Quaternion.Euler(-30f,20f,  0f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler(  5f,10f,  5f), BlendSeconds = 0.40f },
+        },
+
+        ["write_in_air"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-45f,  0f,-15f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.RightLowerArm, LocalRotation = Quaternion.Euler(-40f,-15f,  0f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler( -5f, 15f,  0f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.Spine,         LocalRotation = Quaternion.Euler(  5f,  5f,  0f), BlendSeconds = 0.50f },
+        },
+
+        ["remove_hoodie"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.LeftUpperArm,  LocalRotation = Quaternion.Euler(-60f, 0f, 60f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-60f, 0f,-60f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.UpperChest,    LocalRotation = Quaternion.Euler( 10f, 0f,  0f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler( -5f, 0f,  0f), BlendSeconds = 0.50f },
+        },
+
+        ["run_away"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.Spine,         LocalRotation = Quaternion.Euler(-15f, 15f, 0f), BlendSeconds = 0.35f },
+            new BonePose { Bone = HumanBodyBones.LeftUpperArm,  LocalRotation = Quaternion.Euler( 25f,  0f,20f), BlendSeconds = 0.35f },
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-25f,  0f,-20f), BlendSeconds = 0.35f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler( -5f, 30f, 0f), BlendSeconds = 0.35f },
+        },
+
+        ["cartwheel"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.LeftUpperArm,  LocalRotation = Quaternion.Euler(-160f, 0f,-20f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-160f, 0f, 20f), BlendSeconds = 0.45f },
+            new BonePose { Bone = HumanBodyBones.Hips,          LocalRotation = Quaternion.Euler(   0f,20f, 15f), BlendSeconds = 0.50f },
+        },
+
+        ["handstand"] = new[]
+        {
+            new BonePose { Bone = HumanBodyBones.LeftUpperArm,  LocalRotation = Quaternion.Euler(-160f, 0f,-10f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.RightUpperArm, LocalRotation = Quaternion.Euler(-160f, 0f, 10f), BlendSeconds = 0.50f },
+            new BonePose { Bone = HumanBodyBones.Spine,         LocalRotation = Quaternion.Euler( -20f, 0f,  0f), BlendSeconds = 0.55f },
+            new BonePose { Bone = HumanBodyBones.Head,          LocalRotation = Quaternion.Euler(  30f, 0f,  0f), BlendSeconds = 0.50f },
         },
     };
 }

@@ -44,7 +44,7 @@ public class CharacterConfigApplier : MonoBehaviour
 
     public void ApplyConfig(Dictionary<string, float> morphs, Dictionary<string, string> materials)
     {
-        if (_vrm == null) return;
+        if (_vrm == null && _dazRenderers == null) return;
         ApplyMorphs(morphs);
         ApplyMaterials(materials);
     }

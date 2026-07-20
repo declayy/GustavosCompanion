@@ -131,6 +131,20 @@ public sealed class MemoryService
             return [.. _entries.OrderByDescending(e => e.Weight * 2 - (DateTime.UtcNow - e.When).TotalDays * 0.05)];
     }
 
+    /// Immediately stores a fact without LLM extraction — used for [MEMORY: ...] inline commands.
+    public void DirectStore(string fact)
+    {
+        fact = fact.Trim();
+        if (string.IsNullOrWhiteSpace(fact) || fact.Length < 4) return;
+        lock (_lock)
+        {
+            var existing = FindSimilarNoLock(fact);
+            if (existing != null) { existing.Weight = Math.Min(10, existing.Weight + 1); existing.When = DateTime.UtcNow; }
+            else _entries.Add(new MemoryEntry { Fact = fact, When = DateTime.UtcNow, Weight = 2 }); // weight=2 = explicitly tagged
+        }
+        Save();
+    }
+
     public void DeleteEntry(MemoryEntry entry)
     {
         lock (_lock) { _entries.Remove(entry); }
@@ -215,7 +229,7 @@ public sealed class MemoryService
         catch { lock (_lock) { _entries = []; } }
     }
 
-    private void Save()
+    public void Save()
     {
         try
         {

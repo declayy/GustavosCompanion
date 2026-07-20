@@ -29,6 +29,17 @@ public class BackgroundController : MonoBehaviour
         // ── Legacy aliases ─────────────────────────────────────────────────────
         new("nature",      new Color(0.05f, 0.15f, 0.08f),  new Color(0.12f, 0.30f, 0.15f)),
         new("cyber",       new Color(0.00f, 0.05f, 0.12f),  new Color(0.00f, 0.30f, 0.35f)),
+        // ── WPF/AI scenario presets ────────────────────────────────────────────
+        new("hotel",       new Color(0.18f, 0.14f, 0.08f),  new Color(0.55f, 0.48f, 0.32f)),
+        new("forest",      new Color(0.02f, 0.10f, 0.02f),  new Color(0.06f, 0.22f, 0.06f)),
+        new("red_light",   new Color(0.22f, 0.02f, 0.02f),  new Color(0.50f, 0.05f, 0.05f)),
+        new("dungeon",     new Color(0.05f, 0.04f, 0.02f),  new Color(0.18f, 0.10f, 0.04f)),
+        new("sakura",      new Color(0.85f, 0.55f, 0.65f),  new Color(0.98f, 0.80f, 0.85f)),
+        new("pool",        new Color(0.10f, 0.40f, 0.60f),  new Color(0.45f, 0.78f, 0.92f)),
+        new("office",      new Color(0.10f, 0.10f, 0.12f),  new Color(0.28f, 0.28f, 0.32f)),
+        new("night",       new Color(0.00f, 0.00f, 0.06f),  new Color(0.04f, 0.04f, 0.18f)),
+        new("space",       new Color(0.00f, 0.00f, 0.02f),  new Color(0.05f, 0.02f, 0.15f)),
+        new("gym",         new Color(0.08f, 0.08f, 0.08f),  new Color(0.22f, 0.22f, 0.22f)),
     };
 
     Camera    _cam;
@@ -117,19 +128,25 @@ public class BackgroundController : MonoBehaviour
 
     void ApplySolid(Color c)
     {
-        UnloadTex();
-        _bgMat.mainTexture = null;
-        _bgMat.SetColor("_Color1", c);
-        _bgMat.SetColor("_Color2", c);
+        ApplyGradient(c, c);
         _cam.backgroundColor = c;
     }
 
     void ApplyGradient(Color bottom, Color top)
     {
         UnloadTex();
-        _bgMat.mainTexture = null;
-        _bgMat.SetColor("_Color1", bottom);
-        _bgMat.SetColor("_Color2", top);
+        // Build a 1×2 vertical gradient texture — works with any Unlit shader.
+        // UV row 0 = bottom vertex, UV row 1 = top vertex.
+        _loadedTex = new Texture2D(1, 2, TextureFormat.RGBA32, false)
+        {
+            filterMode = FilterMode.Bilinear,
+            wrapMode   = TextureWrapMode.Clamp,
+        };
+        _loadedTex.SetPixel(0, 0, bottom);
+        _loadedTex.SetPixel(0, 1, top);
+        _loadedTex.Apply();
+        _bgMat.mainTexture   = _loadedTex;
+        _bgMat.color         = Color.white;
         _cam.backgroundColor = Color.Lerp(bottom, top, 0.5f);
     }
 
@@ -142,10 +159,9 @@ public class BackgroundController : MonoBehaviour
         if (req.result == UnityWebRequest.Result.Success)
         {
             UnloadTex();
-            _loadedTex = DownloadHandlerTexture.GetContent(req);
+            _loadedTex           = DownloadHandlerTexture.GetContent(req);
             _bgMat.mainTexture   = _loadedTex;
-            _bgMat.SetColor("_Color1", Color.white);
-            _bgMat.SetColor("_Color2", Color.white);
+            _bgMat.color         = Color.white;
             _cam.backgroundColor = Color.black;
         }
         else

@@ -1,6 +1,7 @@
 using GustavosCompanion.App.Models;
 using GustavosCompanion.App.ViewModels;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -56,6 +57,14 @@ public partial class ChatView : UserControl
 
     private void InputBox_KeyDown(object sender, KeyEventArgs e)
     {
+        // Ctrl+V with image in clipboard → paste image into chat for vision analysis
+        if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control
+            && System.Windows.Clipboard.ContainsImage())
+        {
+            e.Handled = true;
+            PasteImageFromClipboard();
+            return;
+        }
         // Ctrl+F opens search
         if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
@@ -226,7 +235,6 @@ public partial class ChatView : UserControl
         ("/imagegrid",   "N Bilder parallel: /imagegrid [2-9] <prompt>"),
         ("/img2img",     "Img2Img Variation: /img2img [denoise=0.65] <prompt>"),
         ("/hires",       "Hi-Res Fix ein/aus / konfigurieren"),
-        ("/lora",        "LORA konfigurieren: /lora <name> [weight]"),
         ("/sd",          "Stable Diffusion Steuerung: /sd models | /sd model <name>"),
         ("/bg",          "Hintergrund: /bg bedroom|studio|cyber|…"),
         ("/outfit",      "Outfit: /outfit nude|clothed|bikini|lingerie|…"),
@@ -282,7 +290,6 @@ public partial class ChatView : UserControl
         ("/deletelast",  "Letzte Nachricht + AI-Antwort löschen"),
         ("/fixlast",     "Letzte AI-Antwort verbessern: /fixlast [Anweisung]"),
         ("/improve",     "Alias für /fixlast — AI-Antwort umformulieren"),
-        ("/translate",   "Übersetzen: /translate [Sprache] [Text] — ohne Text = letzte AI-Nachricht"),
         ("/mode",        "Persönlichkeit wechseln: /mode companion|coder|creative|flirt|assistant"),
         ("/ask",         "Direktfrage ohne Roleplay: /ask Was ist ein Binärbaum?"),
         ("/randoutfit",  "Zufälliges Outfit auswählen und generieren"),
@@ -427,6 +434,63 @@ public partial class ChatView : UserControl
             InputBox.Focus();
             e.Handled = true;
         }
+    }
+
+    private void InputBox_DragOver(object sender, DragEventArgs e)
+    {
+        // Accept image files or clipboard images
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (files?.Any(f => IsImageFile(f)) == true)
+            {
+                e.Effects = DragDropEffects.Copy;
+                e.Handled = true;
+                return;
+            }
+        }
+        e.Effects = DragDropEffects.None;
+    }
+
+    private void InputBox_Drop(object sender, DragEventArgs e)
+    {
+        if (_vm == null) return;
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+            var imgFile = files?.FirstOrDefault(f => IsImageFile(f));
+            if (imgFile != null)
+            {
+                e.Handled = true;
+                _vm.AddPastedImageAndDescribe(imgFile);
+            }
+        }
+    }
+
+    private static bool IsImageFile(string path) =>
+        System.IO.Path.GetExtension(path).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif";
+
+    private void PasteImageFromClipboard()
+    {
+        if (_vm == null) return;
+        try
+        {
+            var bmp = System.Windows.Clipboard.GetImage();
+            if (bmp == null) return;
+            var dir  = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "GustavosCompanion", "images");
+            System.IO.Directory.CreateDirectory(dir);
+            var path = System.IO.Path.Combine(dir, $"paste_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+            using (var fs = System.IO.File.Create(path))
+            {
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                encoder.Save(fs);
+            }
+            _vm.AddPastedImageAndDescribe(path);
+        }
+        catch { }
     }
 
     private void AcceptSelectedCommand()

@@ -67,6 +67,12 @@ public class CompanionSettings
     // Embeddings — mxbai-embed-large: MTEB 64.7 vs nomic's 62.0, 1024-dim
     public string EmbeddingModel { get; set; } = "mxbai-embed-large";
 
+    // Auto-selects the best Ollama model per message intent (code/reasoning/fast/chat)
+    public bool SmartRouting { get; set; } = true;
+
+    // VAD: always-on voice activity detection — listens continuously, auto-sends when speech ends
+    public bool VadMode { get; set; } = false;
+
     public string VrmPath { get; set; } = string.Empty;
 
     public string CustomSpritePath { get; set; } = string.Empty;

@@ -73,6 +73,8 @@ public sealed class UnityBridge : IDisposable
 
     // Pending ack tracking: msgId → TaskCompletionSource
     private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pending = new();
+    // StreamWriter is not thread-safe; lock every write (NAudio callback + UI thread may collide)
+    private readonly object _writeLock = new();
 
     public event Action?         Ready;
     public event Action<string>? MessageReceived;
@@ -194,6 +196,16 @@ public sealed class UnityBridge : IDisposable
     public void LoadVrm(string path)
         => Send(new { cmd = "loadVrm", path });
 
+    /// Send real-time lip-sync amplitude (0-1) to Unity.
+    /// High-frequency (~20Hz) — fire-and-forget, avoids JsonConvert allocation on the hot path.
+    public void SendLipSync(float amp)
+    {
+        if (_writer == null || _disposed) return;
+        var a = Math.Clamp(amp, 0f, 1f).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        try { lock (_writeLock) _writer.WriteLine($"{{\"cmd\":\"lipSync\",\"amp\":{a}}}"); }
+        catch { }
+    }
+
     /// Switch the character's active outfit (DAZ mesh visibility groups).
     public void SetOutfit(string outfitName)
         => Send(new { cmd = "setOutfit", outfit = outfitName });
@@ -204,14 +216,14 @@ public sealed class UnityBridge : IDisposable
     public void Send(object cmd)
     {
         if (_writer == null || _disposed) return;
-        try { _writer.WriteLine(JsonConvert.SerializeObject(cmd)); }
+        try { lock (_writeLock) _writer.WriteLine(JsonConvert.SerializeObject(cmd)); }
         catch { }
     }
 
     public void SendRaw(string json)
     {
         if (_writer == null || _disposed) return;
-        try { _writer.WriteLine(json); }
+        try { lock (_writeLock) _writer.WriteLine(json); }
         catch { }
     }
 
@@ -232,7 +244,7 @@ public sealed class UnityBridge : IDisposable
             var json = JsonConvert.SerializeObject(cmd);
             var node = Newtonsoft.Json.Linq.JObject.Parse(json);
             node["msgId"] = msgId;
-            _writer.WriteLine(node.ToString(Formatting.None));
+            lock (_writeLock) _writer.WriteLine(node.ToString(Formatting.None));
         }
         catch
         {

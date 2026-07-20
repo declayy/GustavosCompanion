@@ -267,17 +267,25 @@ public sealed class DocumentRagService : IDisposable
             if (chunk.Length <= ChunkSize * 1.5)
             { result.Add(chunk); continue; }
 
-            var sentences = Regex.Split(chunk, @"(?<=[.!?])\s+");
-            var sub       = new StringBuilder();
+            var sentences    = Regex.Split(chunk, @"(?<=[.!?])\s+");
+            var sub          = new StringBuilder();
+            string lastSent  = "";
             foreach (var s in sentences)
             {
                 if (sub.Length + s.Length > ChunkSize && sub.Length > 0)
                 {
                     result.Add(sub.ToString().Trim());
                     sub.Clear();
+                    // Carry last sentence as overlap so the next chunk has context
+                    if (!string.IsNullOrWhiteSpace(lastSent))
+                        sub.Append(lastSent).Append(' ');
                 }
-                if (sub.Length > 0) sub.Append(' ');
+                else if (sub.Length > 0)
+                {
+                    sub.Append(' ');
+                }
                 sub.Append(s);
+                lastSent = s;
             }
             if (sub.Length > 0) result.Add(sub.ToString().Trim());
         }

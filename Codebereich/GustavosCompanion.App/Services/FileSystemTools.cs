@@ -51,8 +51,10 @@ public class FileSystemTools
             "run_command"    => await RunCommand(Str("command")),
             "web_search"     => await WebSearch(Str("query"), IntArg("max_results", 5)),
             "web_fetch"      => await WebFetch(Str("url"), StrOpt("selector")),
-            "read_clipboard" => await ReadClipboard(),
-            "generate_image" => await GenerateImageAsync(Str("prompt"), StrOpt("negative_prompt")),
+            "read_clipboard"  => await ReadClipboard(),
+            "write_clipboard"  => await WriteClipboard(Str("text")),
+            "take_screenshot"  => await TakeScreenshotAsync(),
+            "generate_image"   => await GenerateImageAsync(Str("prompt"), StrOpt("negative_prompt")),
             _ => throw new NotSupportedException($"Unbekanntes Tool: {toolName}")
         };
     }
@@ -245,7 +247,22 @@ public class FileSystemTools
     {
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c {command}")
+            // Use PowerShell for ps1 scripts or commands starting with common PS verbs;
+            // fall back to cmd.exe for everything else.
+            bool usePs = command.TrimStart().StartsWith("powershell", StringComparison.OrdinalIgnoreCase)
+                      || command.EndsWith(".ps1",   StringComparison.OrdinalIgnoreCase)
+                      || command.Contains("Get-",   StringComparison.OrdinalIgnoreCase)
+                      || command.Contains("Set-",   StringComparison.OrdinalIgnoreCase)
+                      || command.Contains("New-",   StringComparison.OrdinalIgnoreCase)
+                      || command.Contains("Remove-",StringComparison.OrdinalIgnoreCase);
+
+            string exe  = usePs ? "powershell.exe" : "cmd.exe";
+            // Use -EncodedCommand (base64 Unicode) to avoid all quoting/injection issues in PS mode
+            string args = usePs
+                ? $"-NoProfile -NonInteractive -EncodedCommand {Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command))}"
+                : $"/c {command}";
+
+            var psi = new System.Diagnostics.ProcessStartInfo(exe, args)
             {
                 WorkingDirectory       = WorkspaceRoot,
                 RedirectStandardOutput = true,
@@ -279,57 +296,168 @@ public class FileSystemTools
         }
     }
 
+    // SearXNG public instances — tried in order, first success wins.
+    // These require no API key and return proper aggregated web results (Google/Bing quality).
+    private static readonly string[] SearxInstances =
+    [
+        "https://searx.be",
+        "https://search.bus-hit.me",
+        "https://searxng.world",
+        "https://paulgo.io",
+    ];
+
     private async Task<string> WebSearch(string query, int maxResults = 5)
     {
         if (string.IsNullOrWhiteSpace(query)) return "Fehler: Suchanfrage darf nicht leer sein.";
         maxResults = Math.Clamp(maxResults, 1, 10);
 
+        // Primary: SearXNG (aggregates Google/Bing/DDG — proper web results, no API key needed)
+        var searxResult = await TrySearxAsync(query, maxResults);
+        if (searxResult != null) return searxResult;
+
+        // Fallback 1: DuckDuckGo JSON Instant Answer API (featured snippets / Wikipedia)
+        try
+        {
+            var apiUrl  = $"https://api.duckduckgo.com/?q={Uri.EscapeDataString(query)}&format=json&no_html=1&skip_disambig=1&kl=de-de";
+            var apiResp = await _http.GetStringAsync(apiUrl);
+            var json    = JsonDocument.Parse(apiResp).RootElement;
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"Suchergebnisse für \"{query}\":");
+
+            var abstractText = json.TryGetProperty("AbstractText", out var at) ? at.GetString() : null;
+            var abstractUrl  = json.TryGetProperty("AbstractURL",  out var au) ? au.GetString() : null;
+            var abstractSrc  = json.TryGetProperty("AbstractSource", out var asrc) ? asrc.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(abstractText))
+            {
+                sb.AppendLine($"\n[Featured] {abstractSrc ?? "Zusammenfassung"}");
+                sb.AppendLine($"   {abstractUrl ?? ""}");
+                sb.AppendLine($"   {abstractText}");
+            }
+
+            int added = 0;
+            if (json.TryGetProperty("RelatedTopics", out var topics))
+            {
+                foreach (var topic in topics.EnumerateArray())
+                {
+                    if (added >= maxResults) break;
+                    if (!topic.TryGetProperty("Text", out var txt)) continue;
+                    var text = txt.GetString() ?? "";
+                    var href = topic.TryGetProperty("FirstURL", out var fu) ? fu.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(text)) continue;
+                    sb.AppendLine($"\n{++added}. {text.Split(" - ").FirstOrDefault()?.Trim() ?? text}");
+                    sb.AppendLine($"   {href}");
+                    var rest = text.Contains(" - ") ? text[(text.IndexOf(" - ") + 3)..].Trim() : "";
+                    if (!string.IsNullOrEmpty(rest)) sb.AppendLine($"   {rest}");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(abstractText) || added > 0)
+                return sb.ToString().TrimEnd();
+        }
+        catch { }
+
+        // Fallback 2: DuckDuckGo HTML scraper
         try
         {
             var formData = new FormUrlEncodedContent(new Dictionary<string, string>
             {
-                ["q"]  = query,
-                ["kl"] = "de-de",
-                ["ia"] = "web"
+                ["q"] = query, ["kl"] = "de-de", ["ia"] = "web"
             });
-            var resp = await _http.PostAsync("https://html.duckduckgo.com/html/", formData);
-            if (!resp.IsSuccessStatusCode)
-                return $"Suche nicht verfügbar (HTTP {(int)resp.StatusCode}).";
-
-            var html = await resp.Content.ReadAsStringAsync();
-
-            // Extract result titles and redirect-URLs (uddg= param holds the real URL)
-            var titleMatches   = Regex.Matches(html,
-                @"class=""result__a[^""]*""\s+href=""[^""]*?uddg=([^&""]+)[^""]*"">(.+?)</a>",
-                RegexOptions.Singleline);
-            var snippetMatches = Regex.Matches(html,
-                @"class=""result__snippet[^""]*"">(.+?)</a>",
-                RegexOptions.Singleline);
-
-            int count = Math.Min(maxResults, titleMatches.Count);
-            if (count == 0)
-                return $"Keine Suchergebnisse für \"{query}\" gefunden.";
-
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"Suchergebnisse für \"{query}\":");
-            for (int i = 0; i < count; i++)
+            var htmlResp = await _http.PostAsync("https://html.duckduckgo.com/html/", formData);
+            if (htmlResp.IsSuccessStatusCode)
             {
-                var url     = Uri.UnescapeDataString(titleMatches[i].Groups[1].Value);
-                var title   = System.Net.WebUtility.HtmlDecode(
-                                  _htmlTagPattern.Replace(titleMatches[i].Groups[2].Value, "").Trim());
-                var snippet = i < snippetMatches.Count
-                    ? System.Net.WebUtility.HtmlDecode(
-                          _htmlTagPattern.Replace(snippetMatches[i].Groups[1].Value, "").Trim())
-                    : "";
-                sb.AppendLine($"\n{i + 1}. {title}\n   {url}\n   {snippet}");
+                var html = await htmlResp.Content.ReadAsStringAsync();
+                var titleMatches   = Regex.Matches(html,
+                    @"class=""result__a[^""]*""\s+href=""[^""]*?uddg=([^&""]+)[^""]*"">(.+?)</a>",
+                    RegexOptions.Singleline);
+                var snippetMatches = Regex.Matches(html,
+                    @"class=""result__snippet[^""]*"">(.+?)</a>",
+                    RegexOptions.Singleline);
+
+                int count = Math.Min(maxResults, titleMatches.Count);
+                if (count > 0)
+                {
+                    var sb2 = new System.Text.StringBuilder($"Suchergebnisse für \"{query}\":");
+                    for (int i = 0; i < count; i++)
+                    {
+                        var url     = Uri.UnescapeDataString(titleMatches[i].Groups[1].Value);
+                        var title   = System.Net.WebUtility.HtmlDecode(
+                                          _htmlTagPattern.Replace(titleMatches[i].Groups[2].Value, "").Trim());
+                        var snippet = i < snippetMatches.Count
+                            ? System.Net.WebUtility.HtmlDecode(
+                                  _htmlTagPattern.Replace(snippetMatches[i].Groups[1].Value, "").Trim())
+                            : "";
+                        sb2.AppendLine($"\n{i + 1}. {title}\n   {url}\n   {snippet}");
+                    }
+                    return sb2.ToString();
+                }
             }
-            return sb.ToString();
         }
-        catch (Exception ex)
-        {
-            return $"Fehler bei der Websuche: {ex.Message}";
-        }
+        catch { }
+
+        return $"Keine Suchergebnisse für \"{query}\" gefunden.";
     }
+
+    private async Task<string?> TrySearxAsync(string query, int maxResults)
+    {
+        var q = Uri.EscapeDataString(query);
+        foreach (var instance in SearxInstances)
+        {
+            try
+            {
+                using var cts  = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var url  = $"{instance}/search?q={q}&format=json&language=de-DE&categories=general&safesearch=0";
+                var resp = await _http.GetAsync(url, cts.Token);
+                if (!resp.IsSuccessStatusCode) continue;
+
+                var body    = await resp.Content.ReadAsStringAsync(cts.Token);
+                using var doc = JsonDocument.Parse(body);
+                if (!doc.RootElement.TryGetProperty("results", out var results)) continue;
+
+                var sb  = new System.Text.StringBuilder($"Suchergebnisse für \"{query}\" (via SearXNG):\n");
+                int cnt = 0;
+
+                // Infobox / answer (Wikipedia-style featured result)
+                if (doc.RootElement.TryGetProperty("infoboxes", out var boxes))
+                {
+                    foreach (var box in boxes.EnumerateArray())
+                    {
+                        var title   = box.TryGetProperty("infobox",  out var t) ? t.GetString() : null;
+                        var content = box.TryGetProperty("content",  out var c) ? c.GetString() : null;
+                        var src     = box.TryGetProperty("urls",     out var u) && u.ValueKind == JsonValueKind.Array
+                            ? u.EnumerateArray().FirstOrDefault().TryGetProperty("url", out var uu) ? uu.GetString() : null : null;
+                        if (!string.IsNullOrWhiteSpace(content))
+                        {
+                            sb.AppendLine($"\n[Infobox] {title ?? "Zusammenfassung"}");
+                            if (src != null) sb.AppendLine($"   {src}");
+                            sb.AppendLine($"   {content}");
+                        }
+                        break;
+                    }
+                }
+
+                foreach (var r in results.EnumerateArray())
+                {
+                    if (cnt >= maxResults) break;
+                    var title   = r.TryGetProperty("title",   out var tt) ? tt.GetString() : "";
+                    var url2    = r.TryGetProperty("url",     out var uu) ? uu.GetString() : "";
+                    var snippet = r.TryGetProperty("content", out var cc) ? cc.GetString() : "";
+                    if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(snippet)) continue;
+                    sb.AppendLine($"\n{++cnt}. {title}\n   {url2}\n   {snippet}");
+                }
+
+                if (cnt > 0) return sb.ToString().TrimEnd();
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private static readonly Regex _titlePattern       = new(@"<title[^>]*>([^<]+)</title>",           RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex _metaDescPattern    = new(@"<meta[^>]+name=""description""[^>]+content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex _metaDescPattern2   = new(@"<meta[^>]+content=""([^""]+)""[^>]+name=""description""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex _mainContentPattern = new(@"<(?:main|article)[^>]*>([\s\S]*?)</(?:main|article)>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private async Task<string> WebFetch(string url, string? selector)
     {
@@ -340,30 +468,49 @@ public class FileSystemTools
         {
             var html = await _http.GetStringAsync(url);
 
-            // Strip scripts, styles, head first
-            html = Regex.Replace(html, @"<(script|style|head)[^>]*>[\s\S]*?</\1>",
+            // Extract metadata before stripping head
+            var titleMatch  = _titlePattern.Match(html);
+            var descMatch   = _metaDescPattern.Match(html);
+            if (!descMatch.Success) descMatch = _metaDescPattern2.Match(html);
+            var title = titleMatch.Success ? System.Net.WebUtility.HtmlDecode(titleMatch.Groups[1].Value.Trim()) : "";
+            var desc  = descMatch.Success  ? System.Net.WebUtility.HtmlDecode(descMatch.Groups[1].Value.Trim())  : "";
+
+            // Strip scripts, styles, nav, footer — keep semantic content
+            html = Regex.Replace(html, @"<(script|style|nav|footer|header|aside)[^>]*>[\s\S]*?</\1>",
                 string.Empty, RegexOptions.IgnoreCase);
 
-            // Apply CSS-selector-like body extraction (very simple: look for matching tag/id/class)
+            // Try to extract main/article content for cleaner result
+            string body = html;
             if (!string.IsNullOrWhiteSpace(selector))
             {
                 var tagMatch = Regex.Match(html,
-                    $@"<[^>]*(?:id=""{Regex.Escape(selector)}""|class=""[^""]*{Regex.Escape(selector)}[^""]*""|<{Regex.Escape(selector)})[^>]*>([\s\S]*?)</{Regex.Escape(selector)}>",
+                    $@"<[^>]*(?:id=""{Regex.Escape(selector)}""|class=""[^""]*{Regex.Escape(selector)}[^""]*"")[^>]*>([\s\S]*?)</{Regex.Escape(selector)}>",
                     RegexOptions.IgnoreCase);
-                if (tagMatch.Success)
-                    html = tagMatch.Groups[1].Value;
+                if (tagMatch.Success) body = tagMatch.Groups[1].Value;
+            }
+            else
+            {
+                // Prefer <main> or <article> content when present
+                var mainMatch = _mainContentPattern.Match(html);
+                if (mainMatch.Success) body = mainMatch.Groups[1].Value;
             }
 
             // Strip remaining tags and collapse whitespace
-            var text = _htmlTagPattern.Replace(html, " ");
+            var text = _htmlTagPattern.Replace(body, " ");
             text     = System.Net.WebUtility.HtmlDecode(text);
             text     = _whitespaceMulti.Replace(text, " ").Trim();
 
-            const int MaxChars = 12_000;
+            const int MaxChars = 15_000;
             if (text.Length > MaxChars)
                 text = text[..MaxChars] + $"\n\n[Inhalt abgeschnitten — {text.Length - MaxChars} weitere Zeichen]";
 
-            return $"URL: {url}\n\n{text}";
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"URL: {url}");
+            if (!string.IsNullOrWhiteSpace(title)) sb.AppendLine($"Titel: {title}");
+            if (!string.IsNullOrWhiteSpace(desc))  sb.AppendLine($"Beschreibung: {desc}");
+            sb.AppendLine();
+            sb.Append(text);
+            return sb.ToString();
         }
         catch (HttpRequestException ex)
         {
@@ -390,6 +537,48 @@ public class FileSystemTools
             text = text[..Max] + $"\n[{text.Length - Max} weitere Zeichen abgeschnitten]";
         return $"Zwischenablage-Inhalt:\n\n{text}";
     }
+
+    private async Task<string> WriteClipboard(string text)
+    {
+        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+        {
+            try { System.Windows.Clipboard.SetText(text); } catch { }
+        });
+        return $"In Zwischenablage kopiert ({text.Length} Zeichen).";
+    }
+
+    private async Task<string> TakeScreenshotAsync()
+    {
+        try
+        {
+            var dir  = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                                    "GustavosCompanion", "screenshots");
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, $"screen_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+            {
+                var bounds = System.Windows.SystemParameters.WorkArea;
+                int w = (int)bounds.Width;
+                int h = (int)bounds.Height;
+
+                using var bmp = new System.Drawing.Bitmap(w, h);
+                using var g   = System.Drawing.Graphics.FromImage(bmp);
+                g.CopyFromScreen(0, 0, 0, 0, new System.Drawing.Size(w, h));
+                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            });
+
+            ScreenshotCaptured?.Invoke(path);
+            return $"SCREENSHOT:{path}";
+        }
+        catch (Exception ex)
+        {
+            return $"Fehler beim Screenshot: {ex.Message}";
+        }
+    }
+
+    /// Fired when a screenshot is captured — wired up by VM to pass image to vision model.
+    public event Action<string>? ScreenshotCaptured;
 
     // ── Path safety ───────────────────────────────────────────────────────────
 
@@ -469,7 +658,12 @@ public class FileSystemTools
                 Req("url",           "Vollständige URL (https://...)"),
                 Opt("selector",      "CSS-Selektor oder HTML-Tag-Name zum Extrahieren (optional)")),
 
-            ToolDef("read_clipboard","Liest den aktuellen Text aus der Zwischenablage (Clipboard) des Nutzers")
+            ToolDef("read_clipboard", "Liest den aktuellen Text aus der Zwischenablage (Clipboard) des Nutzers"),
+
+            ToolDef("write_clipboard","Schreibt Text in die Zwischenablage des Nutzers — nützlich um Code, Ergebnisse oder Texte direkt einzufügen",
+                Req("text", "Text der in die Zwischenablage geschrieben werden soll")),
+
+            ToolDef("take_screenshot","Macht einen Screenshot des gesamten Bildschirms — zum Analysieren was der Nutzer sieht, Fehler zu erkennen oder den Desktop zu beschreiben")
         );
 
         if (ImageGen != null)
@@ -482,23 +676,30 @@ public class FileSystemTools
 
     // Kept for backward compatibility when no instance is available
     public static JsonArray GetDefinitionsStatic() => new(
-        ToolDef("read_file",   "Liest den Inhalt einer Datei",
+        ToolDef("read_file",   "Liest den vollständigen Inhalt einer Datei",
             Req("path", "Dateipfad (absolut oder relativ zum Workspace)")),
 
-        ToolDef("write_file",  "Erstellt oder überschreibt eine Datei",
+        ToolDef("write_file",  "Erstellt oder überschreibt eine Datei mit dem angegebenen Inhalt",
             Req("path",    "Dateipfad"),
             Req("content", "Inhalt der Datei")),
 
+        ToolDef("append_file", "Hängt Text an eine bestehende Datei an (erstellt sie falls nötig)",
+            Req("path",    "Dateipfad"),
+            Req("content", "Anzuhängender Text")),
+
         ToolDef("list_dir",    "Listet Dateien und Ordner in einem Verzeichnis",
             Opt("path", "Verzeichnispfad (Standard: Workspace-Root)")),
+
+        ToolDef("create_dir",  "Erstellt ein Verzeichnis (inkl. Elternverzeichnisse)",
+            Req("path", "Verzeichnispfad")),
 
         ToolDef("search_files","Sucht Dateien nach einem Glob-Muster",
             Req("pattern", "Glob-Muster, z.B. *.cs oder **/*.json"),
             Opt("dir",     "Suchverzeichnis (Standard: Workspace-Root)")),
 
-        ToolDef("edit_file",   "Ersetzt einen exakten Text in einer Datei",
+        ToolDef("edit_file",   "Ersetzt einen exakten Textabschnitt in einer Datei (erfordert vorherigen read_file-Aufruf)",
             Req("path",     "Dateipfad"),
-            Req("old_text", "Zu ersetzender Text (exakt)"),
+            Req("old_text", "Zu ersetzender Text (exakt, wie in der Datei)"),
             Req("new_text", "Ersetzungstext")),
 
         ToolDef("read_lines",  "Liest einen bestimmten Zeilenbereich einer Datei (mit Zeilennummern)",
@@ -511,16 +712,34 @@ public class FileSystemTools
             Opt("dir",          "Suchverzeichnis (Standard: Workspace-Root)"),
             Opt("file_pattern", "Datei-Glob-Filter, z.B. *.cs oder *.json (Standard: alle)")),
 
-        ToolDef("run_command", "Führt einen Shell-Befehl im Workspace aus",
-            Req("command", "Befehl (z.B. dotnet build, git status)")),
+        ToolDef("move_file",   "Verschiebt oder benennt eine Datei/einen Ordner um",
+            Req("source",      "Quellpfad"),
+            Req("destination", "Zielpfad")),
 
-        ToolDef("web_search",    "Sucht im Internet nach Informationen (DuckDuckGo) und gibt Titel, URL und Snippet zurück",
-            Req("query",         "Suchanfrage"),
-            Opt("max_results",   "Maximale Anzahl Ergebnisse (Standard: 5, max: 10)")),
+        ToolDef("delete_file", "Löscht eine Datei (nicht wiederherstellbar!)",
+            Req("path", "Dateipfad der zu löschenden Datei")),
 
-        ToolDef("generate_image", "Generiert ein Bild mit Stable Diffusion (AUTOMATIC1111)",
+        ToolDef("run_command", "Führt einen Shell-Befehl im Workspace aus (PowerShell oder CMD)",
+            Req("command", "Befehl, z.B. dotnet build, git status, npm install")),
+
+        ToolDef("web_search",  "Sucht im Internet (SearXNG/DuckDuckGo) — gibt Titel, URL und Snippet zurück. Für aktuelle Infos, Fehlersuche oder Dokumentation.",
+            Req("query",       "Suchanfrage"),
+            Opt("max_results", "Maximale Anzahl Ergebnisse (Standard: 5, max: 10)")),
+
+        ToolDef("web_fetch",   "Ruft den Textinhalt einer Webseite ab — für Dokumentation, GitHub, Stack Overflow etc.",
+            Req("url",         "Vollständige URL (muss mit http:// oder https:// beginnen)"),
+            Opt("selector",    "CSS-Selektor oder ID für einen bestimmten Seitenabschnitt (optional)")),
+
+        ToolDef("generate_image", "Generiert ein Bild mit Stable Diffusion (AUTOMATIC1111) — nur wenn SD aktiviert",
             Req("prompt",          "Bildprompt auf Englisch, detailliert"),
-            Opt("negative_prompt", "Was im Bild NICHT sein soll"))
+            Opt("negative_prompt", "Was im Bild NICHT sein soll")),
+
+        ToolDef("read_clipboard", "Liest den aktuellen Text aus der Zwischenablage des Nutzers"),
+
+        ToolDef("write_clipboard", "Schreibt Text in die Zwischenablage des Nutzers",
+            Req("text", "Einzufügender Text")),
+
+        ToolDef("take_screenshot", "Macht einen Screenshot des gesamten Bildschirms und gibt den Pfad zurück")
     );
 
     private static JsonNode ToolDef(string name, string desc, params JsonNode[] props)

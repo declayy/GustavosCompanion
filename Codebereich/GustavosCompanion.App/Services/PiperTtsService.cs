@@ -37,9 +37,10 @@ public sealed class PiperTtsService : IDisposable
     private const string PiperZipUrl   =
         "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
 
-    private string _voiceName  = DefaultVoice;
-    private float  _lengthScale = 1.0f;   // speech rate: <1 = faster, >1 = slower
+    private string _voiceName       = DefaultVoice;
+    private float  _baseLengthScale = 1.0f;  // speech rate: <1 = faster, >1 = slower
     private bool   _disposed;
+    private string? _currentEmotion;
 
     public bool IsAvailable  { get; private set; }
     public bool IsDownloading { get; private set; }
@@ -48,13 +49,53 @@ public sealed class PiperTtsService : IDisposable
     public event Action?         SpeechFinished;
     public event Action<string>? DownloadProgress;
     public event Action<string>? Error;
+    /// Fires ~20x/sec during playback with peak amplitude (0-1). Wire to UnityBridge.SendLipSync.
+    public event Action<float>?  AmplitudeUpdate;
+
+    // ── Emotion-modulated speed ───────────────────────────────────────────────
+    // Piper length-scale: >1 = slower, <1 = faster (inverse of rate%).
+    // Maps emotion → length-scale delta relative to base.
+
+    private static readonly Dictionary<string, float> EmotionLengthScale = new()
+    {
+        ["joy"]         = 0.82f,   // excited/happy — faster
+        ["excited"]     = 0.78f,
+        ["happy"]       = 0.87f,
+        ["love"]        = 1.05f,   // tender — slightly slower
+        ["sad"]         = 1.18f,   // sad — slower, heavier
+        ["sadness"]     = 1.22f,
+        ["angry"]       = 0.84f,   // angry — tense, faster
+        ["anger"]       = 0.80f,
+        ["fear"]        = 0.88f,   // fearful — rushed
+        ["surprised"]   = 0.86f,
+        ["shy"]         = 1.10f,   // shy — hesitant, slower
+        ["embarrassed"] = 1.08f,
+        ["proud"]       = 1.02f,
+        ["neutral"]     = 1.00f,
+        ["disgust"]     = 0.92f,
+        ["seductive"]   = 1.08f,   // slow, breathy
+        ["playful"]     = 0.88f,   // upbeat, faster
+        ["confident"]   = 0.97f,   // measured pace
+        ["curious"]     = 0.95f,   // slightly eager
+        ["dreamy"]      = 1.12f,   // soft, slow
+    };
+
+    /// Set the current emotion so the next SpeakAsync call adjusts speech rate accordingly.
+    public void SetEmotion(string emotion) => _currentEmotion = emotion;
+
+    private float GetEffectiveLengthScale()
+    {
+        if (_currentEmotion != null && EmotionLengthScale.TryGetValue(_currentEmotion, out var scale))
+            return Math.Clamp(_baseLengthScale * scale, 0.5f, 3.0f);
+        return _baseLengthScale;
+    }
 
     // ── Configuration ─────────────────────────────────────────────────────────
 
     public void Configure(string voiceName, float lengthScale = 1.0f)
     {
-        _voiceName    = string.IsNullOrWhiteSpace(voiceName) ? DefaultVoice : voiceName;
-        _lengthScale  = Math.Clamp(lengthScale, 0.5f, 3.0f);
+        _voiceName       = string.IsNullOrWhiteSpace(voiceName) ? DefaultVoice : voiceName;
+        _baseLengthScale = Math.Clamp(lengthScale, 0.5f, 3.0f);
     }
 
     // ── Setup & Availability ──────────────────────────────────────────────────
@@ -120,7 +161,11 @@ public sealed class PiperTtsService : IDisposable
             AppLogger.ForVoice().Warning(ex, "PiperTTS SpeakAsync failed");
             Error?.Invoke(ex.Message);
         }
-        finally { SpeechFinished?.Invoke(); }
+        finally
+        {
+            AmplitudeUpdate?.Invoke(0f); // signal silence so Unity mouth closes
+            SpeechFinished?.Invoke();
+        }
     }
 
     private async Task SynthesizeAndPlayAsync(string text, CancellationToken ct)
@@ -132,7 +177,7 @@ public sealed class PiperTtsService : IDisposable
             StartInfo = new ProcessStartInfo
             {
                 FileName               = PiperExe,
-                Arguments              = $"--model \"{modelPath}\" --output-raw --length-scale {_lengthScale:F2}",
+                Arguments              = $"--model \"{modelPath}\" --output-raw --length-scale {GetEffectiveLengthScale():F2}",
                 RedirectStandardInput  = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError  = true,
@@ -159,7 +204,23 @@ public sealed class PiperTtsService : IDisposable
         ct.Register(() => { try { piper.Kill(); } catch { } tcs.TrySetCanceled(); });
         waveOut.PlaybackStopped += (_, _) => tcs.TrySetResult(true);
 
-        waveOut.Init(waveStream);
+        if (AmplitudeUpdate != null)
+        {
+            var sampleProvider = waveStream.ToSampleProvider();
+            int samplesPerBlock = sampleProvider.WaveFormat.SampleRate / 20; // ~50ms
+            var meter = new NAudio.Wave.SampleProviders.MeteringSampleProvider(sampleProvider, samplesPerBlock);
+            meter.StreamVolume += (_, e) =>
+            {
+                float peak = e.MaxSampleValues.Length > 0 ? e.MaxSampleValues[0] : 0f;
+                AmplitudeUpdate(peak);
+            };
+            waveOut.Init(meter);
+        }
+        else
+        {
+            waveOut.Init(waveStream);
+        }
+
         waveOut.Play();
 
         await tcs.Task;
@@ -237,14 +298,16 @@ public sealed class PiperTtsService : IDisposable
     private static string GetModelPath(string voiceName)
         => Path.Combine(PiperDir, voiceName + ".onnx");
 
+    // Bold/italic-bold MUST be extracted before the action-marker strip — otherwise **text** drops its content.
+    private static readonly Regex _stripBold    = new(@"\*{2,3}([^*]+)\*{2,3}", RegexOptions.Compiled);
     private static readonly Regex _stripPattern = new(
-        @"\*[^*]+\*|\[[A-Z]+:[^\]]+\]|<[^>]+>|#{1,6}\s|```[\s\S]*?```|`[^`]+`",
+        @"\*[^*]+\*|\[[A-Z]+:[^\]]+\]|<[^>]+>|#{1,6}\s|```[\s\S]*?```|`[^`]+`|[*_]{1,3}|[\p{So}\p{Cs}\p{Co}]",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static string CleanText(string text)
     {
+        text = _stripBold.Replace(text, "$1"); // preserve bold text before stripping markers
         var clean = _stripPattern.Replace(text, " ");
-        // Collapse multiple spaces
         clean = Regex.Replace(clean, @"\s{2,}", " ");
         return clean.Trim();
     }
