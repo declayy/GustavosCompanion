@@ -208,6 +208,12 @@ public partial class Companion3D : UserControl
     {
         return await Dispatcher.InvokeAsync(async () =>
         {
+            if (command is JObject desktopCommand && (string?)desktopCommand["cmd"] == "desktopMode")
+            {
+                if (Application.Current.MainWindow is MainWindow mainWindow)
+                    mainWindow.SetAvatarOnlyMode((bool?)desktopCommand["enabled"] == true);
+                return true;
+            }
             PersistAvatarCommand(command);
             return await (_bridge?.SendAndWaitAckAsync(command) ?? Task.FromResult(false));
         }).Task.Unwrap();

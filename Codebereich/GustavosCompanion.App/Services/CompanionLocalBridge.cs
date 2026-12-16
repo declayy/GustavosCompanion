@@ -149,7 +149,7 @@ public sealed class CompanionLocalBridge : IDisposable
                         ["supportedMaterials"] = JArray.FromObject(supportedMaterials),
                         ["supportedOutfits"] = JArray.FromObject(supportedOutfits),
                         ["availableAvatars"] = ScanAvailableAvatars(),
-                        ["commands"] = new JArray("avatar.set", "avatar.customize", "avatar.learn_motion", "avatar.emotion", "avatar.pose", "avatar.outfit", "avatar.scene")
+                        ["commands"] = new JArray("avatar.set", "avatar.customize", "avatar.learn_motion", "avatar.play_motion", "avatar.desktop_mode", "avatar.emotion", "avatar.pose", "avatar.outfit", "avatar.scene")
                     };
                     await WriteJsonAsync(stream, 200, status.ToString(), ct);
                     return;
@@ -165,7 +165,7 @@ public sealed class CompanionLocalBridge : IDisposable
                     return;
                 }
                 if (!headers.TryGetValue("Content-Length", out var lengthText) ||
-                    !int.TryParse(lengthText, out var length) || length < 0 || length > 16_384 ||
+                    !int.TryParse(lengthText, out var length) || length < 0 || length > 65_536 ||
                     headers.ContainsKey("Transfer-Encoding"))
                 {
                     await WriteJsonAsync(stream, 413, "{\"error\":\"invalid_or_oversized_body\"}", ct);
@@ -188,6 +188,8 @@ public sealed class CompanionLocalBridge : IDisposable
                     "avatar.set" when SafeModelAssetPath((string?)args["path"]) => BuildLoadModelCommand((string)args["path"]!),
                     "avatar.customize" when TryBuildCustomization(args, out var customization) => customization,
                     "avatar.learn_motion" when TryBuildLearnedMotion(args, out var learnedMotion) => learnedMotion,
+                    "avatar.play_motion" when SafeToken((string?)args["name"], 64) => new { cmd = "playLearnedMotion", name = (string)args["name"]! },
+                    "avatar.desktop_mode" when args["enabled"]?.Type == JTokenType.Boolean => new { cmd = "desktopMode", enabled = (bool)args["enabled"]! },
                     "avatar.emotion" when SafeToken((string?)args["emotion"], 32) => new { cmd = "setEmotion", emotion = (string)args["emotion"]!, intensity = Math.Clamp((double?)args["intensity"] ?? 0.7, 0, 1) },
                     "avatar.pose" when SafeToken((string?)args["name"], 64) => new { cmd = "playPose", name = (string)args["name"]! },
                     "avatar.outfit" when SupportsOutfit((string?)args["outfit"]) => new { cmd = "setOutfit", outfit = (string)args["outfit"]! },
@@ -307,11 +309,11 @@ public sealed class CompanionLocalBridge : IDisposable
         command = null;
         var name = (string?)args["name"];
         var description = (string?)args["description"];
-        var bones = args["bones"] as JArray;
+        var frames = args["frames"] as JArray;
         if (string.IsNullOrWhiteSpace(name) || name.Length > 64 ||
             !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ||
             string.IsNullOrWhiteSpace(description) || description.Length > 400 ||
-            bones is null || bones.Count is < 1 or > 10) return false;
+            frames is null || frames.Count is < 2 or > 10) return false;
         var knownBones = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "Hips","Spine","Chest","UpperChest","Neck","Head","LeftShoulder","RightShoulder",
@@ -320,20 +322,29 @@ public sealed class CompanionLocalBridge : IDisposable
             "LeftThumbDistal","LeftThumbIntermediate","LeftThumbProximal","RightThumbDistal","RightThumbIntermediate","RightThumbProximal",
             "LeftUpperLeg","RightUpperLeg","LeftLowerLeg","RightLowerLeg","LeftFoot","RightFoot","LeftToes","RightToes"
         };
-        var entries = new JArray();
-        foreach (var item in bones.OfType<JObject>())
+        var outputFrames = new JArray();
+        var totalDuration = 0d;
+        foreach (var frame in frames.OfType<JObject>())
         {
-            var bone = (string?)item["bone"];
-            if (bone is null || !knownBones.Contains(bone) ||
-                !TryNumber(item["x"], out var x) || x is < -180 or > 180 ||
-                !TryNumber(item["y"], out var y) || y is < -180 or > 180 ||
-                !TryNumber(item["z"], out var z) || z is < -180 or > 180) return false;
-            var blend = TryNumber(item["blend"], out var blendValue) ? Math.Clamp(blendValue, 0.05, 1.5) : 0.5;
-            entries.Add(new JObject { ["bone"] = bone, ["ex"] = x, ["ey"] = y, ["ez"] = z, ["blend"] = blend });
+            if (!TryNumber(frame["duration"], out var duration) || duration is < 0.1 or > 10 ||
+                frame["bones"] is not JArray bones || bones.Count is < 1 or > 32) return false;
+            totalDuration += duration;
+            var entries = new JArray();
+            foreach (var item in bones.OfType<JObject>())
+            {
+                var bone = (string?)item["bone"];
+                if (bone is null || !knownBones.Contains(bone) ||
+                    !TryNumber(item["x"], out var x) || x is < -180 or > 180 ||
+                    !TryNumber(item["y"], out var y) || y is < -180 or > 180 ||
+                    !TryNumber(item["z"], out var z) || z is < -180 or > 180) return false;
+                var blend = TryNumber(item["blend"], out var blendValue) ? Math.Clamp(blendValue, 0.05, 1.5) : 0.5;
+                entries.Add(new JObject { ["bone"] = bone, ["ex"] = x, ["ey"] = y, ["ez"] = z, ["blend"] = blend });
+            }
+            if (entries.Count != bones.Count) return false;
+            outputFrames.Add(new JObject { ["duration"] = duration, ["bones"] = entries });
         }
-        if (entries.Count == 0 || entries.Count != bones.Count) return false;
-        var hold = TryNumber(args["hold"], out var holdValue) ? Math.Clamp(holdValue, 0.1, 60) : 2.5;
-        command = new JObject { ["cmd"] = "learnPose", ["name"] = name, ["description"] = description, ["hold"] = hold, ["bones"] = entries };
+        if (outputFrames.Count != frames.Count || totalDuration > 60) return false;
+        command = new JObject { ["cmd"] = "learnMotion", ["name"] = name, ["description"] = description, ["frames"] = outputFrames };
         return true;
     }
 

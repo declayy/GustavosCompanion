@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -42,6 +43,7 @@ public class CompanionEntry : MonoBehaviour
     Light                  _keyLight, _fillLight, _rimLight;
 
     bool _isDazMode = false;
+    Coroutine _learnedMotionCoroutine;
 
     void Awake()
     {
@@ -332,6 +334,21 @@ public class CompanionEntry : MonoBehaviour
                 }
                 break;
 
+            case "learnMotion":
+                var motionEntry = msg.ToObject<LearnedMotionEntry>();
+                if (IsValidLearnedMotion(motionEntry) && LearnedMotionStore.Learn(motionEntry))
+                {
+                    StartLearnedMotion(motionEntry);
+                    _pipe.Send($"{{\"event\":\"motionlearned\",\"name\":{JsonConvert.SerializeObject(motionEntry.name)}}}");
+                }
+                break;
+
+            case "playLearnedMotion":
+                var motionName = msg["name"]?.Value<string>() ?? "";
+                if (LearnedMotionStore.TryGet(motionName, out var savedMotion))
+                    StartLearnedMotion(savedMotion);
+                break;
+
             case "listLearnedPoses":
                 var learnedNames = string.Join(",",
                     System.Linq.Enumerable.Select(
@@ -403,6 +420,43 @@ public class CompanionEntry : MonoBehaviour
         // Send ack so WPF SendAndWaitAckAsync resolves for any command that included a msgId
         if (!string.IsNullOrEmpty(msgId))
             _pipe.Send($"{{\"ack\":{JsonConvert.SerializeObject(msgId)}}}");
+    }
+
+    static bool IsValidLearnedMotion(LearnedMotionEntry motion)
+    {
+        if (motion == null || string.IsNullOrWhiteSpace(motion.name) || motion.name.Length > 64 ||
+            string.IsNullOrWhiteSpace(motion.description) || motion.description.Length > 400 ||
+            motion.frames == null || motion.frames.Count is < 2 or > 10) return false;
+        float duration = 0;
+        foreach (var frame in motion.frames)
+        {
+            if (frame == null || frame.duration is < 0.1f or > 10f || frame.bones == null || frame.bones.Count is < 1 or > 32) return false;
+            duration += frame.duration;
+            foreach (var bone in frame.bones)
+                if (bone == null || !Enum.TryParse<HumanBodyBones>(bone.bone, true, out var id) || id == HumanBodyBones.LastBone ||
+                    Mathf.Abs(bone.ex) > 180 || Mathf.Abs(bone.ey) > 180 || Mathf.Abs(bone.ez) > 180) return false;
+        }
+        return duration <= 60f;
+    }
+
+    void StartLearnedMotion(LearnedMotionEntry motion)
+    {
+        if (_learnedMotionCoroutine != null) StopCoroutine(_learnedMotionCoroutine);
+        _learnedMotionCoroutine = StartCoroutine(PlayLearnedMotion(motion));
+    }
+
+    IEnumerator PlayLearnedMotion(LearnedMotionEntry motion)
+    {
+        foreach (var frame in motion.frames)
+        {
+            var pose = new JObject();
+            foreach (var bone in frame.bones)
+                pose[bone.bone] = new JArray(bone.ex, bone.ey, bone.ez, Mathf.Clamp(bone.blend, 0.05f, 1.5f));
+            if (_isDazMode) _dazIdle?.PlayInlinePose(pose, frame.duration);
+            else _boneAnim?.PlayInlinePose(pose, frame.duration);
+            yield return new WaitForSeconds(frame.duration);
+        }
+        _learnedMotionCoroutine = null;
     }
 
     // ── Clip name → pose library mapping ─────────────────────────────────────

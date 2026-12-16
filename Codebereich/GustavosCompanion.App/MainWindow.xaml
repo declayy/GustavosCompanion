@@ -57,14 +57,14 @@
 
     <Border Background="#0A0A0F" CornerRadius="0"
             BorderBrush="#1E1E2E" BorderThickness="1">
-        <Grid>
+        <Grid x:Name="MainLayout">
             <Grid.RowDefinitions>
                 <RowDefinition Height="48"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
             <!-- ═══ TITLE BAR ═══ -->
-            <Border Grid.Row="0"
+            <Border x:Name="TitleBar" Grid.Row="0"
                     Background="#0D0D1A"
                     CornerRadius="12,12,0,0"
                     MouseLeftButtonDown="TitleBar_MouseDown">
@@ -199,6 +199,29 @@
                             <TextBlock Text="✕" FontSize="13" Foreground="#9B99C4"/>
                         </Button>
                     </StackPanel>
+                </Grid>
+            </Border>
+
+            <Border x:Name="AvatarMiniBar" Grid.Row="0" Visibility="Collapsed"
+                    Background="#11131B" BorderBrush="#303440" BorderThickness="0,0,0,1"
+                    MouseLeftButtonDown="TitleBar_MouseDown">
+                <Grid Margin="8,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="✦" Foreground="#A78BFA" FontSize="16" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="AvatarMiniPrompt" Grid.Column="1" Height="28" VerticalContentAlignment="Center"
+                             Background="#20232D" Foreground="#F1F0FF" BorderBrush="#414654"
+                             ToolTip="Avatar per Prompt steuern" KeyDown="AvatarMiniPrompt_KeyDown"/>
+                    <Button Grid.Column="2" Content="Senden" Margin="6,0" Padding="8,2" Click="AvatarMiniPrompt_Send_Click"/>
+                    <Button Grid.Column="3" Content="Mic" Padding="8,2" Margin="0,0,4,0" Click="AvatarMiniMic_Click" ToolTip="Mikrofon umschalten"/>
+                    <Button Grid.Column="4" Content="IDE" Padding="8,2" Margin="0,0,4,0" Click="AvatarMiniRestore_Click" ToolTip="Zurück zu Infliction/GC"/>
+                    <Button Grid.Column="5" Content="×" Padding="8,2" Click="AvatarMiniHide_Click" ToolTip="Avatarfenster minimieren"/>
                 </Grid>
             </Border>
 

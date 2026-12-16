@@ -156,62 +156,33 @@ public sealed class CompanionToolService
             ["key","value"]),
 
         BuildTool("play_pose",
-            "Spielt eine benannte Pose aus der vollständigen Pose-Bibliothek (75+ Posen). Für präzise Körperposen besser als play_animation.",
+            "Spielt eine vorhandene eingebaute oder gelernte statische Pose ab.",
             new JsonObject
             {
-                ["name"] = Enum("PoseName",
-                    // basic
-                    "idle","cool","wave","nod","shake","think","excited","shy","alluring_look",
-                    "arms_crossed","hands_on_hips","point","clap","bow","spin","stretch","stretch_back",
-                    "jazz_hands","peace_sign","idol_pose","look_away","embrace_self",
-                    // romantic/intimate
-                    "hip_sway","hip_pop","seductive_lean","chest_forward","lounging","sprawl",
-                    "kneel","present_self","hands_behind_back","over_shoulder_glance",
-                    "crossed_legs_sit","pillow_hug","peek_behind","hair_flip","touch_lips",
-                    // expressive
-                    "thinking_chin","head_tilt","facepalm","hands_up_surprised","hand_on_cheek",
-                    "prayer_hands","victory_pose","thumbs_up","air_guitar","disco_point",
-                    // dynamic
-                    "blow_kiss","head_down","show_back","reach_up","sleep","snuggle_lean",
-                    "head_scratch","write_in_air","remove_hoodie","runway","jump","run_away",
-                    "cartwheel","handstand"),
+                ["name"] = new JsonObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 64 },
                 ["hold"] = new JsonObject { ["type"] = "number", ["description"] = "Haltezeit der Pose in Sekunden (default: auto)" }
             },
             ["name"]),
 
+        BuildTool("play_motion",
+            "Spielt eine zuvor gelernte mehrteilige Bewegung über ihre gespeicherten Keyframes erneut ab.",
+            new JsonObject { ["name"] = new JsonObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 64 } },
+            ["name"]),
+
         BuildTool("learn_motion",
-            "Lernt eine vom Nutzer beschriebene Bewegung als dauerhaft gespeicherte Humanoid-Pose und spielt sie sofort ab. Übersetze die Beschreibung in lokale Euler-Rotationen für 3–10 passende Bones; nutze nur die unten gelisteten HumanBodyBones und plausible Winkel. Die Pose wird mit Name gespeichert und ist danach über play_pose aufrufbar.",
+            "Lernt eine beschriebene Bewegung als dauerhafte Keyframe-Folge und spielt sie sofort ab. Zerlege den Bewegungsablauf in 2–10 zeitlich geordnete Schlüsselmomente, jeweils mit lokaler Euler-Rotation für passende Humanoid-Bones. Nutze plausible Winkel und Zeitspannen; die Bewegung ist danach über play_motion mit demselben Namen wiederverwendbar.",
             new JsonObject
             {
                 ["name"] = new JsonObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 64, ["pattern"] = "^[A-Za-z0-9_-]+$" },
                 ["description"] = new JsonObject { ["type"] = "string", ["minLength"] = 5, ["maxLength"] = 400 },
-                ["hold"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.1, ["maximum"] = 60 },
-                ["bones"] = new JsonObject
+                ["frames"] = new JsonObject
                 {
-                    ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 10,
-                    ["items"] = new JsonObject
-                    {
-                        ["type"] = "object",
-                        ["properties"] = new JsonObject
-                        {
-                            ["bone"] = Enum("HumanBodyBone", "Hips","Spine","Chest","UpperChest","Neck","Head",
-                                "LeftShoulder","RightShoulder","LeftUpperArm","RightUpperArm","LeftLowerArm","RightLowerArm",
-                                "LeftHand","RightHand","LeftIndexDistal","LeftIndexIntermediate","LeftIndexProximal",
-                                "RightIndexDistal","RightIndexIntermediate","RightIndexProximal","LeftThumbDistal",
-                                "LeftThumbIntermediate","LeftThumbProximal","RightThumbDistal","RightThumbIntermediate",
-                                "RightThumbProximal","LeftUpperLeg","RightUpperLeg","LeftLowerLeg","RightLowerLeg",
-                                "LeftFoot","RightFoot","LeftToes","RightToes"),
-                            ["x"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
-                            ["y"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
-                            ["z"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
-                            ["blend"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.05, ["maximum"] = 1.5 }
-                        },
-                        ["required"] = new JsonArray("bone", "x", "y", "z"),
-                        ["additionalProperties"] = false
-                    }
+                    ["type"] = "array", ["minItems"] = 2, ["maxItems"] = 10,
+                    ["description"] = "Zeitlich geordnete Keyframes; Summe der Dauer höchstens 60 Sekunden.",
+                    ["items"] = LearnedMotionFrameSchema()
                 }
             },
-            ["name", "description", "bones"]),
+            ["name", "description", "frames"]),
 
         BuildTool("set_body_morphs_bulk",
             "Setzt beliebig viele Körper-Morphs gleichzeitig. Vorher get_avatar_capabilities aufrufen und ausschließlich die dort exakt gemeldeten supportedMorphs verwenden. Werte: -1 bis 1; negative Werte erlauben die Gegenrichtung eines Morphs.",
@@ -379,35 +350,51 @@ public sealed class CompanionToolService
                     }
                     break;
 
+                case "play_motion":
+                    var motionName = call.Arguments?["name"]?.GetValue<string>()?.Trim() ?? "";
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(motionName, "^[A-Za-z0-9_-]{1,64}$"))
+                        return "Ungültiger Bewegungsname.";
+                    Send(new { cmd = "playLearnedMotion", name = motionName });
+                    return $"Bewegung '{motionName}' wurde zum Abspielen gesendet.";
+
                 case "learn_motion":
                     var learnedName = call.Arguments?["name"]?.GetValue<string>()?.Trim() ?? "";
                     var movement = call.Arguments?["description"]?.GetValue<string>()?.Trim() ?? "";
-                    var boneInput = call.Arguments?["bones"] as JsonArray;
+                    var frameInput = call.Arguments?["frames"] as JsonArray;
                     if (!System.Text.RegularExpressions.Regex.IsMatch(learnedName, "^[A-Za-z0-9_-]{1,64}$") ||
-                        movement.Length is < 5 or > 400 || boneInput == null || boneInput.Count is < 1 or > 10)
-                        return "Bewegung konnte nicht gelernt werden: Name, Beschreibung oder Knochenliste ungültig.";
-                    var learnedBones = new List<object>();
-                    foreach (var boneNode in boneInput)
+                        movement.Length is < 5 or > 400 || frameInput == null || frameInput.Count is < 2 or > 10)
+                        return "Bewegung konnte nicht gelernt werden: Name, Beschreibung oder Keyframe-Folge ungültig.";
+                    var learnedFrames = new List<object>();
+                    var totalDuration = 0d;
+                    foreach (var frameNode in frameInput)
                     {
-                        if (boneNode is not JsonObject bone)
-                            return "Bewegung konnte nicht gelernt werden: jeder Knochen muss ein Objekt sein.";
-                        var boneName = bone["bone"]?.GetValue<string>() ?? "";
-                        if (!LearnableBones.Contains(boneName) ||
-                            !TryAngle(bone["x"], out var x) || !TryAngle(bone["y"], out var y) ||
-                            !TryAngle(bone["z"], out var z))
-                            return $"Bewegung konnte nicht gelernt werden: ungültiger Bone oder Winkel bei {boneName}.";
-                        var blend = TryNumber(bone["blend"], out var blendValue)
-                            ? Math.Clamp(blendValue, 0.05, 1.5) : 0.5;
-                        learnedBones.Add(new { bone = boneName, ex = x, ey = y, ez = z, blend });
+                        if (frameNode is not JsonObject frame || frame["bones"] is not JsonArray bones || bones.Count is < 1 or > 32 ||
+                            !TryNumber(frame["duration"], out var duration) || duration is < 0.1 or > 10)
+                            return "Bewegung konnte nicht gelernt werden: ein Keyframe ist ungültig.";
+                        totalDuration += duration;
+                        var learnedBones = new List<object>();
+                        foreach (var boneNode in bones)
+                        {
+                            if (boneNode is not JsonObject bone)
+                                return "Bewegung konnte nicht gelernt werden: jeder Knochen muss ein Objekt sein.";
+                            var boneName = bone["bone"]?.GetValue<string>() ?? "";
+                            if (!LearnableBones.Contains(boneName) ||
+                                !TryAngle(bone["x"], out var x) || !TryAngle(bone["y"], out var y) ||
+                                !TryAngle(bone["z"], out var z))
+                                return $"Bewegung konnte nicht gelernt werden: ungültiger Bone oder Winkel bei {boneName}.";
+                            var blend = TryNumber(bone["blend"], out var blendValue)
+                                ? Math.Clamp(blendValue, 0.05, 1.5) : 0.5;
+                            learnedBones.Add(new { bone = boneName, ex = x, ey = y, ez = z, blend });
+                        }
+                        learnedFrames.Add(new { duration, bones = learnedBones });
                     }
+                    if (totalDuration > 60) return "Die gesamte Bewegung darf höchstens 60 Sekunden dauern.";
                     Send(new
                     {
-                        cmd = "learnPose", name = learnedName, description = movement,
-                        hold = TryNumber(call.Arguments?["hold"], out var holdValue)
-                            ? Math.Clamp(holdValue, 0.1, 60) : 2.5,
-                        bones = learnedBones
+                        cmd = "learnMotion", name = learnedName, description = movement,
+                        frames = learnedFrames
                     });
-                    return $"Bewegung '{learnedName}' gelernt und zum Abspielen gesendet. Beschreibung: {movement}";
+                    return $"Bewegung '{learnedName}' mit {learnedFrames.Count} Keyframes gelernt und zum Abspielen gesendet.";
 
                 case "set_body_morphs_bulk":
                     var bulkMorphNode = call.Arguments?["morphs"];
@@ -505,7 +492,7 @@ public sealed class CompanionToolService
     {
         "get_avatar_capabilities","set_emotion","play_animation","set_lighting","set_outfit",
         "set_background","set_camera","set_morph","show_notification","save_memory",
-        "set_material_color","set_avatar_model","play_pose","learn_motion","set_body_morphs_bulk","generate_image"
+        "set_material_color","set_avatar_model","play_pose","play_motion","learn_motion","set_body_morphs_bulk","generate_image"
     };
 
     public static bool IsCompanionTool(string name) => _companionToolNames.Contains(name);
@@ -570,6 +557,41 @@ public sealed class CompanionToolService
             }
         };
     }
+
+    private static JsonObject LearnedMotionFrameSchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject
+        {
+            ["duration"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.1, ["maximum"] = 10 },
+            ["bones"] = new JsonObject
+            {
+                ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 32,
+                ["items"] = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject
+                    {
+                        ["bone"] = Enum("Humanoid bone", "Hips","Spine","Chest","UpperChest","Neck","Head",
+                            "LeftShoulder","RightShoulder","LeftUpperArm","RightUpperArm","LeftLowerArm","RightLowerArm",
+                            "LeftHand","RightHand","LeftIndexDistal","LeftIndexIntermediate","LeftIndexProximal",
+                            "RightIndexDistal","RightIndexIntermediate","RightIndexProximal","LeftThumbDistal",
+                            "LeftThumbIntermediate","LeftThumbProximal","RightThumbDistal","RightThumbIntermediate",
+                            "RightThumbProximal","LeftUpperLeg","RightUpperLeg","LeftLowerLeg","RightLowerLeg",
+                            "LeftFoot","RightFoot","LeftToes","RightToes"),
+                        ["x"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
+                        ["y"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
+                        ["z"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
+                        ["blend"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.05, ["maximum"] = 1.5 }
+                    },
+                    ["required"] = new JsonArray("bone", "x", "y", "z"),
+                    ["additionalProperties"] = false
+                }
+            }
+        },
+        ["required"] = new JsonArray("duration", "bones"),
+        ["additionalProperties"] = false
+    };
 
     private static JsonObject Enum(string description, params string[] values)
     {

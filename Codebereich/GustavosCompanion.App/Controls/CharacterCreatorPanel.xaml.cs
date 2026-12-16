@@ -17,6 +17,8 @@ public partial class CharacterCreatorPanel : UserControl
     private CharacterService? _charSvc;
     private bool _creationMode;
     private TextBox? _avatarPrompt;
+    private readonly List<string> _referenceImages = new();
+    private TextBlock? _referenceStatus;
 
     public CharacterCreatorPanel()
     {
@@ -77,6 +79,22 @@ public partial class CharacterCreatorPanel : UserControl
             FontSize = 12, ToolTip = "Änderung für den Companion beschreiben"
         };
         ContentPanel.Children.Add(_avatarPrompt);
+        var selectReferences = new Button
+        {
+            Content = "Referenzbilder / Bewegungsframes hinzufügen",
+            Style = (Style)FindResource("PresetBtnStyle"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(10, 8, 10, 8)
+        };
+        selectReferences.Click += SelectReferences_Click;
+        ContentPanel.Children.Add(selectReferences);
+        _referenceStatus = new TextBlock
+        {
+            Text = "Ein Bild für das Aussehen oder mehrere nummerierte Bilder in Bewegungsreihenfolge auswählen.",
+            TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(0x6B, 0x6A, 0x8A)),
+            FontSize = 10, Margin = new Thickness(0, 4, 0, 4)
+        };
+        ContentPanel.Children.Add(_referenceStatus);
         var send = new Button
         {
             Content = "Prompt an Companion senden", Style = (Style)FindResource("PresetBtnStyle"),
@@ -93,13 +111,27 @@ public partial class CharacterCreatorPanel : UserControl
         });
     }
 
+    private void SelectReferences_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Avatar-Referenzbilder oder Bewegungsframes auswählen",
+            Filter = "Bilder|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif",
+            Multiselect = true
+        };
+        if (dialog.ShowDialog() != true) return;
+        _referenceImages.Clear();
+        _referenceImages.AddRange(dialog.FileNames.OrderBy(path => System.IO.Path.GetFileName(path), StringComparer.OrdinalIgnoreCase).Take(8));
+        if (_referenceStatus != null)
+            _referenceStatus.Text = $"{_referenceImages.Count} Bild(er) gewählt. Mehrere Bilder werden alphabetisch nach Dateiname als Bewegungsfolge analysiert.";
+    }
+
     private async void SendPrompt_Click(object sender, RoutedEventArgs e)
     {
         var prompt = _avatarPrompt?.Text.Trim();
         if (string.IsNullOrWhiteSpace(prompt) || _vm == null) return;
-        _vm.InputText = "Passe meinen aktiven Companion anhand dieses Avatar-Studio-Prompts an. Nutze zuerst get_avatar_capabilities, ändere alle vom Modell unterstützten angefragten Details, speichere erfolgreiche Änderungen und melde fehlende Fähigkeiten klar. Wenn ich eine Bewegung dauerhaft lernen möchte, nutze learn_motion.\n\n" + prompt;
         _vm.ShowCharacterEditor = false;
-        await _vm.SendAsync();
+        await _vm.SendAvatarStudioPromptAsync(prompt, _referenceImages);
     }
 
     private void Finish_Click(object sender, RoutedEventArgs e)

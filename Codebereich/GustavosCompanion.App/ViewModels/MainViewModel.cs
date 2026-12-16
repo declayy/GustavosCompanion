@@ -2827,7 +2827,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         "  [MOTION: Oberkörper nach vorne gebeugt, Arme hinter dem Rücken verschränkt]\n" +
                         "  [MOTION: verführerisch nach hinten gelehnt, Kopf zur Seite geneigt, Hüfte leicht vorgestreckt]\n" +
                         "Nutze [MOTION:] für lebendige, einzigartige Posen die mit [NEWPOSE:] zu aufwendig wären.");
-        caps.AppendLine("• Bewegungen dauerhaft lernen: Wenn der Nutzer eine beschriebene Bewegung benennen, merken oder wiederverwenden will, rufe zuerst get_avatar_capabilities auf und danach learn_motion mit einem passenden Namen, der Originalbeschreibung und plausiblen lokalen Rotationen für die passenden Humanoid-Bones. Bestätige erst nach dem erfolgreichen Aufruf; die Pose wird dauerhaft gespeichert und kann später mit play_pose abgespielt werden.");
+        caps.AppendLine("• Bewegungen dauerhaft lernen: Wenn der Nutzer eine Bewegung lernen oder wiederverwenden will, zerlege sie in 2–10 zeitlich geordnete Keyframes mit plausiblen lokalen Rotationen der passenden Humanoid-Bones. Bei geordneten Referenzbildern interpretiere jedes Bild als nächsten Bewegungsmoment. Rufe learn_motion mit Name, Originalbeschreibung und frames auf; die Folge wird gespeichert, sofort abgespielt und kann später mit play_motion wiederholt werden. Bestätige erst nach erfolgreichem Tool-Aufruf.");
         caps.AppendLine("• Körper/Aussehen präzise ändern: Rufe vor Körper- oder Materialänderungen get_avatar_capabilities auf. Nutze bei set_body_morphs_bulk ausschließlich exakte Namen aus supportedMorphs und bei set_material_color nur supportedMaterials. Morph-Werte liegen zwischen -1 und 1; negative Werte erlauben die Gegenrichtung. Verwende alle passenden gemeldeten Morphs, wenn mehrere Einzelmerkmale zusammen die Beschreibung erfüllen. Wenn das Modell das gewünschte Detail nicht anbietet, sage es klar und behaupte keine Änderung.");
         caps.AppendLine("• SZENENKOHÄRENZ: Kombiniere immer mehrere Befehle für immersive Szenen. " +
                         "Beispiel: Outfit nude → setze auch einen passenden Hintergrund (red_light/hotel/bedroom) + " +
@@ -12623,6 +12623,47 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // Inject /describe so the vision model describes it immediately
         InputText = "/describe Beschreibe dieses Bild auf Deutsch.";
         SendCommand.Execute(null);
+    }
+
+    /// <summary>Analyze avatar reference images locally, then pass the visual observations to the avatar agent.</summary>
+    public async Task SendAvatarStudioPromptAsync(string prompt, IReadOnlyList<string> imagePaths)
+    {
+        var usableImages = imagePaths.Where(path => System.IO.File.Exists(path)).Take(8).ToArray();
+        var observations = new List<string>();
+        if (usableImages.Length > 0)
+        {
+            var candidates = new[] { "minicpm-v", "llava", "bakllava", "moondream", "llama3.2-vision", "granite3.2-vision" };
+            var models = await _ollama.GetModelsAsync();
+            string? visionModel = candidates.Select(candidate => models.FirstOrDefault(model => model.Contains(candidate, StringComparison.OrdinalIgnoreCase)))
+                .FirstOrDefault(model => model != null);
+            if (visionModel == null && models.Contains(Settings.ModelName) && candidates.Any(candidate => Settings.ModelName.Contains(candidate, StringComparison.OrdinalIgnoreCase)))
+                visionModel = Settings.ModelName;
+            if (visionModel == null)
+            {
+                AddMessage(ChatMessage.Assistant("Für Referenzbilder wird ein lokales Vision-Modell benötigt. Installiere zum Beispiel minicpm-v oder llava."));
+                return;
+            }
+
+            for (var index = 0; index < usableImages.Length; index++)
+            {
+                var path = usableImages[index];
+                AddMessage(ChatMessage.Image(path, $"Avatar-Referenz {index + 1}"));
+                var question = usableImages.Length == 1
+                    ? "Analysiere als Avatar-Referenz: sichtbare Frisur, Farben, Gesichtszüge, Körperproportionen, Kleidung und Haltung. Trenne sichtbare Fakten von unsicheren Schätzungen. Antworte kompakt und konkret auf Deutsch."
+                    : $"Dies ist Bewegungs-Referenzbild {index + 1} von {usableImages.Length} in zeitlicher Reihenfolge. Beschreibe die sichtbare Pose, Ausrichtung von Rumpf, Kopf, Armen und Beinen so konkret, dass daraus ein Humanoid-Bewegungs-Keyframe abgeleitet werden kann. Nenne Unsicherheiten. Antworte kompakt auf Deutsch.";
+                var description = new System.Text.StringBuilder();
+                await foreach (var token in _ollama.StreamDescribeImageAsync(path, question, Settings, visionModel))
+                {
+                    description.Append(token);
+                    if (description.Length > 5000) break;
+                }
+                observations.Add($"Referenz {index + 1} ({System.IO.Path.GetFileName(path)}): {description.ToString().Trim()}");
+            }
+        }
+
+        InputText = "Bearbeite meinen aktiven Companion nach dieser Beschreibung. Nutze zuerst get_avatar_capabilities und ändere alle passenden unterstützten Details. Wenn ich eine Bewegung nachmachen oder lernen lassen will, leite aus den geordneten Referenzen mehrere zeitliche Keyframes ab, speichere sie mit learn_motion und spiele sie ab.\n\n" +
+            prompt + (observations.Count > 0 ? "\n\nVision-Auswertung der Referenzbilder:\n" + string.Join("\n", observations) : "");
+        await SendAsync();
     }
 
     // ── Regenerate last response (with swipe support) ─────────────────────────
