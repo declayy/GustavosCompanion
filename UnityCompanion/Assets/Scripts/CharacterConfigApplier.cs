@@ -42,6 +42,33 @@ public class CharacterConfigApplier : MonoBehaviour
             : _vrm?.GetComponentsInChildren<SkinnedMeshRenderer>()
               ?? System.Linq.Enumerable.Empty<SkinnedMeshRenderer>();
 
+    /// <summary>Actual blend-shape names for the active model; UI/agent must never assume generic morphs exist.</summary>
+    public string[] GetBlendShapeNames() => ActiveRenderers
+        .Where(smr => smr != null && smr.sharedMesh != null)
+        .SelectMany(smr => Enumerable.Range(0, smr.sharedMesh.blendShapeCount)
+            .Select(index => smr.sharedMesh.GetBlendShapeName(index)))
+        .Where(name => !string.IsNullOrWhiteSpace(name))
+        .Distinct(System.StringComparer.OrdinalIgnoreCase)
+        .OrderBy(name => name, System.StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    public string[] GetSupportedMaterialKeys()
+    {
+        var names = ActiveRenderers.Where(smr => smr != null)
+            .SelectMany(smr => smr.sharedMaterials ?? System.Array.Empty<Material>())
+            .Where(material => material != null)
+            .Select(material => material.name.ToLowerInvariant().Replace(" (instance)", ""))
+            .ToArray();
+        return MatRules.Where(rule => names.Any(name => rule.Value.Any(name.Contains)))
+            .Select(rule => rule.Key).OrderBy(key => key, System.StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    public void ApplyMaterialColor(string key, string hex)
+    {
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(hex)) return;
+        ApplyMaterials(new Dictionary<string, string> { [key] = hex });
+    }
+
     public void ApplyConfig(Dictionary<string, float> morphs, Dictionary<string, string> materials)
     {
         if (_vrm == null && _dazRenderers == null) return;
@@ -89,8 +116,8 @@ public class CharacterConfigApplier : MonoBehaviour
                 var shapeName = smr.sharedMesh.GetBlendShapeName(i).ToLower();
                 foreach (var (key, val) in morphs)
                 {
-                    if (shapeName.Contains(key.ToLower()))
-                        smr.SetBlendShapeWeight(i, val * 100f);
+                    if (string.Equals(shapeName, key, System.StringComparison.OrdinalIgnoreCase))
+                        smr.SetBlendShapeWeight(i, Mathf.Clamp(val, -1f, 1f) * 100f);
                 }
             }
         }
@@ -115,8 +142,8 @@ public class CharacterConfigApplier : MonoBehaviour
                     var shapeName = smr.sharedMesh.GetBlendShapeName(i).ToLower();
                     foreach (var (key, val) in dict)
                     {
-                        if (shapeName.Contains(key.ToLower()))
-                            smr.SetBlendShapeWeight(i, Mathf.Clamp01(val) * 100f);
+                        if (string.Equals(shapeName, key, System.StringComparison.OrdinalIgnoreCase))
+                            smr.SetBlendShapeWeight(i, Mathf.Clamp(val, -1f, 1f) * 100f);
                     }
                 }
             }
@@ -134,8 +161,8 @@ public class CharacterConfigApplier : MonoBehaviour
             if (smr.sharedMesh?.blendShapeCount == 0) continue;
             for (int i = 0; i < smr.sharedMesh.blendShapeCount; i++)
             {
-                if (smr.sharedMesh.GetBlendShapeName(i).ToLower().Contains(name.ToLower()))
-                    smr.SetBlendShapeWeight(i, Mathf.Clamp01(value) * 100f);
+                if (string.Equals(smr.sharedMesh.GetBlendShapeName(i), name, System.StringComparison.OrdinalIgnoreCase))
+                    smr.SetBlendShapeWeight(i, Mathf.Clamp(value, -1f, 1f) * 100f);
             }
         }
     }

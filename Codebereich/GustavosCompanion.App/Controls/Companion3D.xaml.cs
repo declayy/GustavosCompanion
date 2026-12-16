@@ -1,6 +1,7 @@
 using GustavosCompanion.App.Models;
 using GustavosCompanion.App.Services;
 using GustavosCompanion.App.ViewModels;
+using Newtonsoft.Json.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -33,7 +34,8 @@ public partial class Companion3D : UserControl
 
     // ── Private ───────────────────────────────────────────────────────────
     UnityBridge?  _bridge;
-    string?       _pendingVrm;
+    CompanionLocalBridge? _localBridge;
+    string?       _pendingModelPath;
     EmotionState  _pendingEmotion = EmotionState.Idle;
     CancellationTokenSource _cts = new();
 
@@ -62,12 +64,20 @@ public partial class Companion3D : UserControl
 
         UnityHost.SizeChanged += OnHostSizeChanged;
 
+        // Infliction can control the same live avatar through this loopback-only API.
+        _localBridge = new CompanionLocalBridge(
+            SendCompanionBridgeCommandAsync,
+            () => _bridge?.IsReady == true);
+        _localBridge.Start();
+
         await LaunchUnityAsync(w, h);
     }
 
     void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _cts.Cancel();
+        _localBridge?.Dispose();
+        _localBridge = null;
         _bridge?.Dispose();
         _bridge = null;
     }
@@ -120,11 +130,13 @@ public partial class Companion3D : UserControl
         StatusLabel.Text = "Bereit";
 
         // Apply current character config
-        if (CharacterConfig != null) SendConfig(CharacterConfig);
+        var savedConfig = CharacterConfig ?? (DataContext as MainViewModel)?.CharSvc.Current;
+        if (savedConfig != null) SendConfig(savedConfig);
 
         // Load pending VRM — fall back to bundled yuki.vrm if none configured
-        var vrmToLoad = _pendingVrm ?? FindBundledVrm();
-        if (vrmToLoad != null) SendVrm(vrmToLoad);
+        var savedModelPath = (DataContext as MainViewModel)?.CharSvc.Current.VrmPath;
+        var modelToLoad = _pendingModelPath ?? savedModelPath ?? FindBundledVrm();
+        if (modelToLoad != null) SendModel(modelToLoad);
         else                   SendEmotion(_pendingEmotion);
 
         // Restore persisted scene state (outfit + background) and custom poses
@@ -138,9 +150,19 @@ public partial class Companion3D : UserControl
 
     void OnUnityMessage(string json)
     {
-        // Fast path: substring check avoids full JSON parse for simple event dispatching
-        if (json.Contains("\"vrmLoaded\"") && CharacterConfig != null)
-            SendConfig(CharacterConfig);
+        try
+        {
+            var message = JObject.Parse(json);
+            var eventName = (string?)message["event"];
+            if (eventName is not ("vrmLoaded" or "dazLoaded")) return;
+            _localBridge?.SetCapabilities(
+                message["supportedMorphs"]?.ToObject<string[]>() ?? Array.Empty<string>(),
+                message["supportedMaterials"]?.ToObject<string[]>() ?? Array.Empty<string>(),
+                message["supportedOutfits"]?.ToObject<string[]>() ?? Array.Empty<string>());
+            var savedConfig = CharacterConfig ?? (DataContext as MainViewModel)?.CharSvc.Current;
+            if (savedConfig != null) SendConfig(savedConfig);
+        }
+        catch { }
     }
 
     // ── Size tracking ─────────────────────────────────────────────────────
@@ -177,7 +199,71 @@ public partial class Companion3D : UserControl
     }
 
     void OnUnityCommandRequested(object cmd)
-        => _bridge?.Send(cmd);
+    {
+        PersistAvatarCommand(cmd);
+        _bridge?.Send(cmd);
+    }
+
+    async Task<bool> SendCompanionBridgeCommandAsync(object command)
+    {
+        return await Dispatcher.InvokeAsync(async () =>
+        {
+            PersistAvatarCommand(command);
+            return await (_bridge?.SendAndWaitAckAsync(command) ?? Task.FromResult(false));
+        }).Task.Unwrap();
+    }
+
+    void PersistAvatarCommand(object cmd)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        try
+        {
+            var message = cmd is JObject jsonObject ? (JObject)jsonObject.DeepClone() : JObject.FromObject(cmd);
+            var config = vm.CharSvc.Current;
+            config.Morphs ??= new Dictionary<string, float>();
+            config.Materials ??= new Dictionary<string, string>();
+            var command = (string?)message["cmd"];
+            var changed = false;
+            if ((command is "loadVrm" or "loadDaz") && message["path"] is { } path)
+            {
+                config.VrmPath = path.Value<string>() ?? config.VrmPath;
+                changed = true;
+            }
+            else if (command == "loadConfig")
+            {
+                var morphs = message["morphs"]?.ToObject<Dictionary<string, float>>();
+                var materials = message["materials"]?.ToObject<Dictionary<string, string>>();
+                if (morphs != null) { foreach (var item in morphs) config.Morphs[item.Key] = item.Value; changed |= morphs.Count > 0; }
+                if (materials != null) { foreach (var item in materials) config.Materials[item.Key] = item.Value; changed |= materials.Count > 0; }
+            }
+            else if (command == "setBodyMorphs")
+            {
+                var raw = message["morphs"];
+                var morphs = raw is JObject objectNode
+                    ? objectNode.ToObject<Dictionary<string, float>>()
+                    : Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, float>>(raw?.Value<string>() ?? "{}");
+                if (morphs != null) { foreach (var item in morphs) config.Morphs[item.Key] = item.Value; changed = morphs.Count > 0; }
+            }
+            else if (command == "setMorph")
+            {
+                var name = (string?)message["morph"] ?? (string?)message["name"];
+                var value = (float?)message["value"];
+                if (!string.IsNullOrWhiteSpace(name) && value.HasValue) { config.Morphs[name] = value.Value; changed = true; }
+            }
+            else if (command == "setMaterialColor")
+            {
+                var key = (string?)message["key"];
+                var hex = (string?)message["hex"];
+                if (!string.IsNullOrWhiteSpace(key) && !string.IsNullOrWhiteSpace(hex)) { config.Materials[key] = hex; changed = true; }
+            }
+            else if (command == "learnPose")
+            {
+                vm.PoseLib.Save(message.ToString(Newtonsoft.Json.Formatting.None));
+            }
+            if (changed) vm.CharSvc.Save(config);
+        }
+        catch { }
+    }
 
     void OnGestureRequested(string gesture) =>
         _bridge?.Send(new { cmd = "gesture", name = gesture });
@@ -197,7 +283,7 @@ public partial class Companion3D : UserControl
         _bridge?.SendRaw(rawJson);
 
     void OnMorphChangeRequested(string morphJson) =>
-        _bridge?.Send(new { cmd = "setBodyMorphs", morphs = morphJson });
+        OnUnityCommandRequested(new { cmd = "setBodyMorphs", morphs = morphJson });
 
     void OnMotionRequested(string poseJson) =>
         _bridge?.SendRaw(poseJson);
@@ -210,27 +296,27 @@ public partial class Companion3D : UserControl
                          ?? new Dictionary<string, float>();
             var mats   = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, string>>(matsJson)
                          ?? new Dictionary<string, string>();
-            _bridge?.Send(new { cmd = "loadConfig", morphs, materials = mats });
+            OnUnityCommandRequested(new { cmd = "loadConfig", morphs, materials = mats });
         }
         catch { }
     }
 
     void OnOutfitChangeRequested(string state)
     {
-        _bridge?.Send(new { cmd = "setOutfit", outfit = state });
+        OnUnityCommandRequested(new { cmd = "setOutfit", outfit = state });
         Dispatcher.BeginInvoke(() => OutfitLabel.Text = OutfitEmoji(state));
     }
 
     void OnSceneRestoreRequested(string outfitState, string bgPreset, string morphsJson)
     {
-        _bridge?.Send(new { cmd = "setOutfit", outfit = outfitState });
-        _bridge?.Send(new { cmd = "setBackground", type  = "preset", value = bgPreset });
+        OnUnityCommandRequested(new { cmd = "setOutfit", outfit = outfitState });
+        OnUnityCommandRequested(new { cmd = "setBackground", type  = "preset", value = bgPreset });
         try
         {
             var morphs = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, float>>(morphsJson)
                          ?? new Dictionary<string, float>();
             if (morphs.Count > 0)
-                _bridge?.Send(new { cmd = "loadConfig", morphs, materials = new Dictionary<string, string>() });
+                OnUnityCommandRequested(new { cmd = "loadConfig", morphs, materials = new Dictionary<string, string>() });
         }
         catch { }
         Dispatcher.BeginInvoke(() => OutfitLabel.Text = OutfitEmoji(outfitState));
@@ -267,8 +353,11 @@ public partial class Companion3D : UserControl
         _bridge?.Send(new { cmd = "setEmotion", emotion = name });
     }
 
-    void SendVrm(string path) =>
-        _bridge?.Send(new { cmd = "loadVrm", path });
+    void SendModel(string path)
+    {
+        var command = string.Equals(Path.GetExtension(path), ".vrm", StringComparison.OrdinalIgnoreCase) ? "loadVrm" : "loadDaz";
+        _bridge?.Send(new { cmd = command, path });
+    }
 
     static string? FindBundledVrm()
     {
@@ -305,8 +394,8 @@ public partial class Companion3D : UserControl
     {
         if (d is not Companion3D c) return;
         var path = e.NewValue?.ToString() ?? string.Empty;
-        c._pendingVrm = string.IsNullOrWhiteSpace(path) ? null : path;
-        if (c._bridge?.IsReady == true && !string.IsNullOrWhiteSpace(path)) c.SendVrm(path);
+        c._pendingModelPath = string.IsNullOrWhiteSpace(path) ? null : path;
+        if (c._bridge?.IsReady == true && !string.IsNullOrWhiteSpace(path)) c.SendModel(path);
     }
 
     static void OnCharacterConfigChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)

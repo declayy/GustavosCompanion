@@ -11,6 +11,7 @@ using Newtonsoft.Json;
 public class LearnedPoseEntry
 {
     public string name;
+    public string description;
     public float  hold;
     public List<LearnedBone> bones;
 }

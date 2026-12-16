@@ -15,6 +15,13 @@ using UnityEngine;
 [DefaultExecutionOrder(6)]
 public class OutfitController : MonoBehaviour
 {
+    static readonly string[] GarmentKeywords =
+    {
+        "shirt", "top", "dress", "skirt", "pant", "trouser", "bra", "panty", "underwear",
+        "lingerie", "swimwear", "bikini", "jacket", "coat", "shoe", "sock", "boot", "glove", "hat",
+        "sport", "gym", "legging", "pajama", "pyjama", "nightwear", "formal", "gown", "suit",
+        "kimono", "yukata", "apron", "stocking"
+    };
     // ── Outfit definitions ────────────────────────────────────────────────────
     // Each outfit entry lists mesh name substrings to SHOW. Everything not listed = hidden.
     // "body" group is always shown (skin/anatomy renderers).
@@ -110,6 +117,19 @@ public class OutfitController : MonoBehaviour
     string     _currentOutfit = "casual";
 
     public string CurrentOutfit => _currentOutfit;
+
+    public string[] GetSupportedOutfits()
+    {
+        bool hasGarments = _meshes.Any(mesh => GarmentKeywords.Any(keyword => mesh.key.Contains(keyword)));
+        if (!hasGarments) return System.Array.Empty<string>();
+        return OutfitDefs
+        .Where(pair => pair.Key is "naked" or "nude_partial" || _meshes.Any(mesh =>
+            pair.Value.ShowKeywords.Any(keyword => mesh.key.Contains(keyword)) &&
+            GarmentKeywords.Any(keyword => mesh.key.Contains(keyword))))
+        .Select(pair => pair.Key == "naked" ? "nude" : pair.Key)
+        .OrderBy(name => name, System.StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+    }
 
     // ── Public API ────────────────────────────────────────────────────────────
 

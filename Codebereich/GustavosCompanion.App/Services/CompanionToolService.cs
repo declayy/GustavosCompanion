@@ -1,4 +1,5 @@
 using GustavosCompanion.App.Models;
+using Newtonsoft.Json.Linq;
 using System.Text.Json.Nodes;
 
 namespace GustavosCompanion.App.Services;
@@ -12,6 +13,7 @@ namespace GustavosCompanion.App.Services;
 /// </summary>
 public sealed class CompanionToolService
 {
+    private static readonly HttpClient _avatarStatusClient = new() { Timeout = TimeSpan.FromSeconds(2) };
     private readonly Action<object>? _send;
     private readonly DatabaseService? _db;
     public ImageGenerationService? ImageGen { get; set; }
@@ -28,6 +30,11 @@ public sealed class CompanionToolService
 
     public static JsonArray GetToolDefinitions() => new()
     {
+        BuildTool("get_avatar_capabilities",
+            "Liest aus, welche Morphs, Materialgruppen und Outfits der gerade aktive Avatar tatsächlich unterstützt. Vor jeder vom Modell abhängigen Körper- oder Aussehensänderung aufrufen.",
+            new JsonObject(),
+            []),
+
         BuildTool("set_emotion",
             "Setzt Yukis Gesichtsausdruck und Emotion. Immer aufrufen wenn eine passende Emotion zur Antwort passt.",
             new JsonObject
@@ -99,14 +106,32 @@ public sealed class CompanionToolService
             ["shot"]),
 
         BuildTool("set_morph",
-            "Passt einen Körper-Blendshape-Wert an (Character Creator).",
+            "Passt einen vom aktiven Avatar tatsächlich unterstützten Blendshape-Wert an. Erst die Avatar-Fähigkeiten abfragen; keine Morph-Namen erfinden.",
             new JsonObject
             {
                 ["morph"] = new JsonObject { ["type"] = "string",
                     ["description"] = "Morph-Name z.B. bustSize, hipWidth, waistSize, shoulderWidth, height" },
-                ["value"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.0, ["maximum"] = 1.0 }
+                ["value"] = new JsonObject { ["type"] = "number", ["minimum"] = -1.0, ["maximum"] = 1.0,
+                    ["description"] = "Normalisierter Blendshape-Wert; negative Werte sind für Morphs mit Gegenrichtung erlaubt." }
             },
             ["morph","value"]),
+
+        BuildTool("set_material_color",
+            "Ändert eine vom aktiven Avatar unterstützte Materialfarbe. Erst die Avatar-Fähigkeiten abfragen; nur gemeldete Materialgruppen verwenden.",
+            new JsonObject
+            {
+                ["key"] = new JsonObject { ["type"] = "string", ["description"] = "Exakter Schlüssel aus supportedMaterials der aktuellen Avatar-Fähigkeiten." },
+                ["color"] = new JsonObject { ["type"] = "string", ["pattern"] = "^#[0-9A-Fa-f]{6}$", ["description"] = "Farbe im Format #RRGGBB" }
+            },
+            ["key", "color"]),
+
+        BuildTool("set_avatar_model",
+            "Lädt ein vorhandenes VRM-Modell (.vrm) oder einen vorbereiteten DAZ/Unity AssetBundle-Charakter (.bundle/.unity3d) aus einem absoluten lokalen Dateipfad. Nur ausführen, wenn der Nutzer ein Modell nennt oder auswählt.",
+            new JsonObject
+            {
+                ["path"] = new JsonObject { ["type"] = "string", ["description"] = "Absoluter Pfad zu einer vorhandenen .vrm-, .bundle- oder .unity3d-Datei" }
+            },
+            ["path"]),
 
         BuildTool("show_notification",
             "Zeigt eine Desktop-Benachrichtigung oder einen kurzen Hinweis.",
@@ -154,14 +179,48 @@ public sealed class CompanionToolService
             },
             ["name"]),
 
+        BuildTool("learn_motion",
+            "Lernt eine vom Nutzer beschriebene Bewegung als dauerhaft gespeicherte Humanoid-Pose und spielt sie sofort ab. Übersetze die Beschreibung in lokale Euler-Rotationen für 3–10 passende Bones; nutze nur die unten gelisteten HumanBodyBones und plausible Winkel. Die Pose wird mit Name gespeichert und ist danach über play_pose aufrufbar.",
+            new JsonObject
+            {
+                ["name"] = new JsonObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 64, ["pattern"] = "^[A-Za-z0-9_-]+$" },
+                ["description"] = new JsonObject { ["type"] = "string", ["minLength"] = 5, ["maxLength"] = 400 },
+                ["hold"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.1, ["maximum"] = 60 },
+                ["bones"] = new JsonObject
+                {
+                    ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 10,
+                    ["items"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["bone"] = Enum("HumanBodyBone", "Hips","Spine","Chest","UpperChest","Neck","Head",
+                                "LeftShoulder","RightShoulder","LeftUpperArm","RightUpperArm","LeftLowerArm","RightLowerArm",
+                                "LeftHand","RightHand","LeftIndexDistal","LeftIndexIntermediate","LeftIndexProximal",
+                                "RightIndexDistal","RightIndexIntermediate","RightIndexProximal","LeftThumbDistal",
+                                "LeftThumbIntermediate","LeftThumbProximal","RightThumbDistal","RightThumbIntermediate",
+                                "RightThumbProximal","LeftUpperLeg","RightUpperLeg","LeftLowerLeg","RightLowerLeg",
+                                "LeftFoot","RightFoot","LeftToes","RightToes"),
+                            ["x"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
+                            ["y"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
+                            ["z"] = new JsonObject { ["type"] = "number", ["minimum"] = -180, ["maximum"] = 180 },
+                            ["blend"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.05, ["maximum"] = 1.5 }
+                        },
+                        ["required"] = new JsonArray("bone", "x", "y", "z"),
+                        ["additionalProperties"] = false
+                    }
+                }
+            },
+            ["name", "description", "bones"]),
+
         BuildTool("set_body_morphs_bulk",
-            "Setzt mehrere Körper-Morphs gleichzeitig. Effizienter als mehrere set_morph Aufrufe.",
+            "Setzt beliebig viele Körper-Morphs gleichzeitig. Vorher get_avatar_capabilities aufrufen und ausschließlich die dort exakt gemeldeten supportedMorphs verwenden. Werte: -1 bis 1; negative Werte erlauben die Gegenrichtung eines Morphs.",
             new JsonObject
             {
                 ["morphs"] = new JsonObject
                 {
                     ["type"]        = "object",
-                    ["description"] = "Morph-Name → Wert (0-1). Bekannte Morphs: bustSize, hipWidth, waistSize, shoulderWidth, height, bodyFat, muscular, slender"
+                    ["description"] = "Exakte Namen aus supportedMorphs → Wert (-1 bis 1); die verfügbaren Namen unterscheiden sich pro Avatar."
                 }
             },
             ["morphs"]),
@@ -190,6 +249,10 @@ public sealed class CompanionToolService
         {
             switch (call.Name)
             {
+                case "get_avatar_capabilities":
+                    var capabilities = await GetAvatarCapabilitiesAsync(ct);
+                    return capabilities?.ToString(Newtonsoft.Json.Formatting.None) ?? "Avatar-Fähigkeiten nicht verfügbar. 3D-Ansicht starten und Avatar laden.";
+
                 case "set_emotion":
                     Send(new
                     {
@@ -217,10 +280,14 @@ public sealed class CompanionToolService
                     break;
 
                 case "set_outfit":
+                    var outfit = call.Arguments?["outfit"]?.GetValue<string>() ?? "casual";
+                    var outfitCapabilities = await GetAvatarCapabilitiesAsync(ct);
+                    if (outfitCapabilities == null || !ContainsCapability(outfitCapabilities, "supportedOutfits", outfit))
+                        return $"Outfit '{outfit}' wird vom aktiven Avatar nicht unterstützt. Rufe get_avatar_capabilities auf und wähle ein gemeldetes Outfit.";
                     Send(new
                     {
                         cmd    = "setOutfit",
-                        outfit = call.Arguments?["outfit"]?.GetValue<string>() ?? "casual"
+                        outfit
                     });
                     break;
 
@@ -243,13 +310,43 @@ public sealed class CompanionToolService
                     break;
 
                 case "set_morph":
+                    var morphName = call.Arguments?["morph"]?.GetValue<string>() ?? "";
+                    var morphValue = call.Arguments?["value"]?.GetValue<double>() ?? 0.5;
+                    var morphCapabilities = await GetAvatarCapabilitiesAsync(ct);
+                    if (morphCapabilities == null || !ContainsCapability(morphCapabilities, "supportedMorphs", morphName))
+                        return $"Morph '{morphName}' wird vom aktiven Avatar nicht unterstützt. Rufe get_avatar_capabilities auf und verwende einen gemeldeten Namen.";
+                    if (!double.IsFinite(morphValue) || morphValue is < -1 or > 1)
+                        return "Morph-Wert muss zwischen -1 und 1 liegen.";
                     Send(new
                     {
-                        cmd   = "setMorph",
-                        morph = call.Arguments?["morph"]?.GetValue<string>() ?? "",
-                        value = call.Arguments?["value"]?.GetValue<double>() ?? 0.5
+                        cmd = "setMorph", morph = morphName, value = morphValue
                     });
                     break;
+
+                case "set_material_color":
+                    var materialKey = call.Arguments?["key"]?.GetValue<string>() ?? "";
+                    var materialColor = call.Arguments?["color"]?.GetValue<string>() ?? "";
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(materialColor, "^#[0-9A-Fa-f]{6}$"))
+                        return "Ungültige Farbe. Erwartet #RRGGBB.";
+                    var materialCapabilities = await GetAvatarCapabilitiesAsync(ct);
+                    if (materialCapabilities == null || !ContainsCapability(materialCapabilities, "supportedMaterials", materialKey))
+                        return $"Materialgruppe '{materialKey}' wird vom aktiven Avatar nicht unterstützt. Rufe get_avatar_capabilities auf.";
+                    Send(new { cmd = "setMaterialColor", key = materialKey, hex = materialColor });
+                    break;
+
+                case "set_avatar_model":
+                    var modelPath = call.Arguments?["path"]?.GetValue<string>() ?? "";
+                    var extension = Path.GetExtension(modelPath);
+                    if (modelPath.Length > 2048 || !Path.IsPathFullyQualified(modelPath) || !File.Exists(modelPath))
+                        return "Modell nicht gefunden. Bitte einen absoluten Pfad zu einer vorhandenen VRM- oder DAZ-Bundle-Datei angeben.";
+                    if (string.Equals(extension, ".vrm", StringComparison.OrdinalIgnoreCase))
+                        Send(new { cmd = "loadVrm", path = modelPath });
+                    else if (string.Equals(extension, ".bundle", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(extension, ".unity3d", StringComparison.OrdinalIgnoreCase))
+                        Send(new { cmd = "loadDaz", path = modelPath });
+                    else
+                        return "Nicht unterstütztes Modellformat. Erwartet .vrm, .bundle oder .unity3d.";
+                    return "Modell wird geladen. Die tatsächlich verfügbaren Morphs, Materialien und Outfits werden anschließend neu erkannt.";
 
                 case "show_notification":
                     NotificationRequested?.Invoke(
@@ -282,12 +379,61 @@ public sealed class CompanionToolService
                     }
                     break;
 
+                case "learn_motion":
+                    var learnedName = call.Arguments?["name"]?.GetValue<string>()?.Trim() ?? "";
+                    var movement = call.Arguments?["description"]?.GetValue<string>()?.Trim() ?? "";
+                    var boneInput = call.Arguments?["bones"] as JsonArray;
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(learnedName, "^[A-Za-z0-9_-]{1,64}$") ||
+                        movement.Length is < 5 or > 400 || boneInput == null || boneInput.Count is < 1 or > 10)
+                        return "Bewegung konnte nicht gelernt werden: Name, Beschreibung oder Knochenliste ungültig.";
+                    var learnedBones = new List<object>();
+                    foreach (var boneNode in boneInput)
+                    {
+                        if (boneNode is not JsonObject bone)
+                            return "Bewegung konnte nicht gelernt werden: jeder Knochen muss ein Objekt sein.";
+                        var boneName = bone["bone"]?.GetValue<string>() ?? "";
+                        if (!LearnableBones.Contains(boneName) ||
+                            !TryAngle(bone["x"], out var x) || !TryAngle(bone["y"], out var y) ||
+                            !TryAngle(bone["z"], out var z))
+                            return $"Bewegung konnte nicht gelernt werden: ungültiger Bone oder Winkel bei {boneName}.";
+                        var blend = TryNumber(bone["blend"], out var blendValue)
+                            ? Math.Clamp(blendValue, 0.05, 1.5) : 0.5;
+                        learnedBones.Add(new { bone = boneName, ex = x, ey = y, ez = z, blend });
+                    }
+                    Send(new
+                    {
+                        cmd = "learnPose", name = learnedName, description = movement,
+                        hold = TryNumber(call.Arguments?["hold"], out var holdValue)
+                            ? Math.Clamp(holdValue, 0.1, 60) : 2.5,
+                        bones = learnedBones
+                    });
+                    return $"Bewegung '{learnedName}' gelernt und zum Abspielen gesendet. Beschreibung: {movement}";
+
                 case "set_body_morphs_bulk":
                     var bulkMorphNode = call.Arguments?["morphs"];
                     if (bulkMorphNode != null)
                     {
-                        var morphJson = bulkMorphNode.ToJsonString();
+                        if (bulkMorphNode is not JsonObject bulkMorphObject)
+                            return "Morphs müssen als Objekt mit Morph-Namen und Zahlenwerten übergeben werden.";
+                        var requestedMorphs = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var item in bulkMorphObject)
+                        {
+                            if (!TryNumber(item.Value, out var value))
+                                return $"Ungültiger Zahlenwert für Morph '{item.Key}'.";
+                            requestedMorphs[item.Key] = value;
+                        }
+                        var bulkCapabilities = await GetAvatarCapabilitiesAsync(ct);
+                        if (bulkCapabilities == null)
+                            return "Avatar-Fähigkeiten nicht verfügbar. 3D-Ansicht starten und Avatar laden.";
+                        var unsupported = requestedMorphs.Keys
+                            .Where(name => !ContainsCapability(bulkCapabilities, "supportedMorphs", name)).ToArray();
+                        if (unsupported.Length > 0)
+                            return "Diese Morphs unterstützt der aktive Avatar nicht: " + string.Join(", ", unsupported);
+                        if (requestedMorphs.Values.Any(value => !double.IsFinite(value) || value is < -1 or > 1))
+                            return "Morph-Werte müssen zwischen -1 und 1 liegen.";
+                        var morphJson = System.Text.Json.JsonSerializer.Serialize(requestedMorphs);
                         Send(new { cmd = "setBodyMorphs", morphs = morphJson });
+                        return $"{requestedMorphs.Count} Körperdetails aktualisiert.";
                     }
                     break;
 
@@ -357,12 +503,48 @@ public sealed class CompanionToolService
 
     private static readonly HashSet<string> _companionToolNames = new()
     {
-        "set_emotion","play_animation","set_lighting","set_outfit",
+        "get_avatar_capabilities","set_emotion","play_animation","set_lighting","set_outfit",
         "set_background","set_camera","set_morph","show_notification","save_memory",
-        "play_pose","set_body_morphs_bulk","generate_image"
+        "set_material_color","set_avatar_model","play_pose","learn_motion","set_body_morphs_bulk","generate_image"
     };
 
     public static bool IsCompanionTool(string name) => _companionToolNames.Contains(name);
+
+    private static readonly HashSet<string> LearnableBones = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Hips","Spine","Chest","UpperChest","Neck","Head","LeftShoulder","RightShoulder",
+        "LeftUpperArm","RightUpperArm","LeftLowerArm","RightLowerArm","LeftHand","RightHand",
+        "LeftIndexDistal","LeftIndexIntermediate","LeftIndexProximal","RightIndexDistal","RightIndexIntermediate","RightIndexProximal",
+        "LeftThumbDistal","LeftThumbIntermediate","LeftThumbProximal","RightThumbDistal","RightThumbIntermediate","RightThumbProximal",
+        "LeftUpperLeg","RightUpperLeg","LeftLowerLeg","RightLowerLeg","LeftFoot","RightFoot","LeftToes","RightToes"
+    };
+
+    private static bool TryAngle(JsonNode? node, out double value)
+    {
+        value = 0;
+        return TryNumber(node, out value) && value is >= -180 and <= 180;
+    }
+
+    private static bool TryNumber(JsonNode? node, out double value) =>
+        double.TryParse(node?.ToJsonString(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+
+    private static async Task<JObject?> GetAvatarCapabilitiesAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var response = await _avatarStatusClient.GetAsync("http://127.0.0.1:8378/status", ct);
+            if (!response.IsSuccessStatusCode) return null;
+            var value = JObject.Parse(await response.Content.ReadAsStringAsync(ct));
+            return (bool?)value["connected"] == true ? value : null;
+        }
+        catch { return null; }
+    }
+
+    private static bool ContainsCapability(JObject capabilities, string key, string value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        (capabilities[key] as JArray)?.Values<string>().Any(item =>
+            string.Equals(item, value, StringComparison.OrdinalIgnoreCase)) == true;
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 

@@ -132,7 +132,14 @@ public class CompanionEntry : MonoBehaviour
         _physics.SetCharacter(character);
 
         AutoFitCamera(character);
-        _pipe.Send("{\"event\":\"dazLoaded\",\"mode\":\"DAZ_Genesis9\"}");
+        _pipe.Send(JsonConvert.SerializeObject(new
+        {
+            @event = "dazLoaded",
+            mode = "DAZ_Genesis9",
+            supportedMorphs = _config.GetBlendShapeNames(),
+            supportedMaterials = _config.GetSupportedMaterialKeys(),
+            supportedOutfits = _outfit.GetSupportedOutfits()
+        }));
         Debug.Log("[CompanionEntry] DAZ Genesis 9 character loaded — HDRP photorealistic mode active");
     }
 
@@ -146,9 +153,17 @@ public class CompanionEntry : MonoBehaviour
         _idle.Emotion = _emotion;
         _config.SetVrm(instance);
         _boneAnim.SetVrm(instance);
+        _outfit.SetCharacter(instance.gameObject);
 
         AutoFitCamera(instance.gameObject);
-        _pipe.Send("{\"event\":\"vrmLoaded\"}");
+        _pipe.Send(JsonConvert.SerializeObject(new
+        {
+            @event = "vrmLoaded",
+            mode = "VRM",
+            supportedMorphs = _config.GetBlendShapeNames(),
+            supportedMaterials = _config.GetSupportedMaterialKeys(),
+            supportedOutfits = _outfit.GetSupportedOutfits()
+        }));
     }
 
     void AutoFitCamera(GameObject vrmObj)
@@ -298,6 +313,7 @@ public class CompanionEntry : MonoBehaviour
                     var entry = new LearnedPoseEntry
                     {
                         name  = msg["name"]!.Value<string>()!,
+                        description = msg["description"]?.Value<string>() ?? "",
                         hold  = msg["hold"]?.Value<float>() ?? 2.0f,
                         bones = poseTok.ToObject<List<LearnedBone>>() ?? new(),
                     };
@@ -352,6 +368,13 @@ public class CompanionEntry : MonoBehaviour
                 var singleMorphVal  = msg["value"]?.Value<float>()  ?? 0.5f;
                 if (!string.IsNullOrEmpty(singleMorphName))
                     _config?.ApplySingleMorph(singleMorphName, singleMorphVal);
+                break;
+
+            case "setMaterialColor":
+                var materialKey = msg["key"]?.Value<string>() ?? "";
+                var materialHex = msg["hex"]?.Value<string>() ?? "";
+                if (!string.IsNullOrEmpty(materialKey) && ColorUtility.TryParseHtmlString(materialHex, out _))
+                    _config?.ApplyMaterialColor(materialKey, materialHex);
                 break;
 
             case "setGaze":

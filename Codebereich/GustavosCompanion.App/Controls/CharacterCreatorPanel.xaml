@@ -121,9 +121,9 @@
                 </StackPanel>
 
                 <!-- ── Tab row ── -->
-                <Border Grid.Row="1"
+                <Border x:Name="TabStrip" Grid.Row="1"
                         BorderBrush="#1E1E2E" BorderThickness="0,1,0,1"
-                        Background="#0A0A14">
+                        Background="#0A0A14" Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal" Margin="6,0">
                         <Button x:Name="TabBtnGesicht" Tag="Gesicht" Click="Tab_Click"
                                 Style="{StaticResource CreatorTabStyle}">
@@ -169,28 +169,6 @@
                         BorderBrush="#1E1E2E" BorderThickness="0,1,0,0"
                         Padding="14,10">
                     <Grid>
-                        <Button HorizontalAlignment="Left"
-                                Click="Reset_Click"
-                                Background="Transparent"
-                                Foreground="#6B6A8A"
-                                BorderBrush="#2A2A4E"
-                                BorderThickness="1"
-                                Padding="12,6"
-                                FontSize="12"
-                                Cursor="Hand">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border Background="{TemplateBinding Background}"
-                                            BorderBrush="{TemplateBinding BorderBrush}"
-                                            BorderThickness="{TemplateBinding BorderThickness}"
-                                            CornerRadius="6" Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter/>
-                                    </Border>
-                                </ControlTemplate>
-                            </Button.Template>
-                            <TextBlock Text="↺ Reset"/>
-                        </Button>
-
                         <Button x:Name="BtnFinish"
                                 HorizontalAlignment="Right"
                                 Click="Finish_Click"

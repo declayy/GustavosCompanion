@@ -2792,11 +2792,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         "LeftLowerLeg:-100,0,0,0.5 | RightLowerLeg:-100,0,0,0.5]\n" +
                         "Nutze x,y,z Euler-Winkel in Grad — negativ = Gegenteil der positiven Richtung. " +
                         "blend = Sekunden für sanften Übergang. Die Pose wird dauerhaft gespeichert und sofort ausgeführt.");
-        caps.AppendLine("• Aussehen ändern: Schreibe [APPEARANCE: key=wert, ...] um dein Aussehen real anzupassen. " +
-                        "Farben (Hex): hair=#7C3AED, eye=#00FFFF, brow=#5B2D8E, clothA=#1A1A2E, clothB=#2D2D5E, " +
-                        "skin=#FFDBB8, lip=#FF6B8A. " +
-                        "Ausdrucks-Morphs (0.0-1.0): happy=0.5, sad=0.3, surprised=0.8, angry=0.4, relaxed=0.6. " +
-                        "Nutze dies proaktiv wenn der Nutzer dein Aussehen ändern will oder passend zur Situation/Rollenspiel.");
+        caps.AppendLine("• Avatar-Aussehen ändern: Nutze bei konkreten Körper-, Gesichts-, Haar- oder Materialwünschen zuerst get_avatar_capabilities. " +
+                        "Setze alle passenden, exakt gemeldeten Blendshapes mit set_body_morphs_bulk und Materialien mit set_material_color; erfinde keine Schlüssel und behaupte keine nicht ausgeführte Änderung. " +
+                        "Morphwerte liegen zwischen -1 und 1. Diese prompt- und sprachgesteuerte Funktion ist der Avatar-Studio-Pfad; keine Regler oder fest codierten Morphnamen voraussetzen.");
 
         caps.AppendLine("• Szene merken & wiederherstellen: " +
                         "Schreibe [SAVESCENE: name] um die aktuelle Szene dauerhaft zu speichern. " +
@@ -2829,6 +2827,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         "  [MOTION: Oberkörper nach vorne gebeugt, Arme hinter dem Rücken verschränkt]\n" +
                         "  [MOTION: verführerisch nach hinten gelehnt, Kopf zur Seite geneigt, Hüfte leicht vorgestreckt]\n" +
                         "Nutze [MOTION:] für lebendige, einzigartige Posen die mit [NEWPOSE:] zu aufwendig wären.");
+        caps.AppendLine("• Bewegungen dauerhaft lernen: Wenn der Nutzer eine beschriebene Bewegung benennen, merken oder wiederverwenden will, rufe zuerst get_avatar_capabilities auf und danach learn_motion mit einem passenden Namen, der Originalbeschreibung und plausiblen lokalen Rotationen für die passenden Humanoid-Bones. Bestätige erst nach dem erfolgreichen Aufruf; die Pose wird dauerhaft gespeichert und kann später mit play_pose abgespielt werden.");
+        caps.AppendLine("• Körper/Aussehen präzise ändern: Rufe vor Körper- oder Materialänderungen get_avatar_capabilities auf. Nutze bei set_body_morphs_bulk ausschließlich exakte Namen aus supportedMorphs und bei set_material_color nur supportedMaterials. Morph-Werte liegen zwischen -1 und 1; negative Werte erlauben die Gegenrichtung. Verwende alle passenden gemeldeten Morphs, wenn mehrere Einzelmerkmale zusammen die Beschreibung erfüllen. Wenn das Modell das gewünschte Detail nicht anbietet, sage es klar und behaupte keine Änderung.");
         caps.AppendLine("• SZENENKOHÄRENZ: Kombiniere immer mehrere Befehle für immersive Szenen. " +
                         "Beispiel: Outfit nude → setze auch einen passenden Hintergrund (red_light/hotel/bedroom) + " +
                         "eine passende Pose ([POSE: beckoning] oder [POSE: lie_down]) + einen Ausdruck + Kamera ([CAMERA: portrait]). " +
